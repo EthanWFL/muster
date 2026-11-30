@@ -168,11 +168,13 @@ enum WheelModule: String, CaseIterable, Identifiable {
         promote(text)
     }
 
-    func restore(_ text: String) {
-        guard recording, clips.contains(text) else { return }
+    @discardableResult func restore(_ text: String) -> Bool {
+        guard recording, clips.contains(text) else { return false }
         board.clearContents()
-        if board.setString(text, forType: .string) { promote(text) }
+        let restored = board.setString(text, forType: .string)
+        if restored { promote(text) }
         lastChange = board.changeCount
+        return restored
     }
 
     private func promote(_ text: String) {

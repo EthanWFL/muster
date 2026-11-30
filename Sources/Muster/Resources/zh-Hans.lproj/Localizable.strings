@@ -813,6 +813,7 @@
 "Jump to" = "跳转到";
 
 "Reset position" = "重置位置";
-"Click to open · Drag to move." = "点击展开 · 拖动移动";
+"Click to pin or close · Esc to close · Drag to move." = "点击固定或收起 · Esc 收起 · 拖动移动";
+"Copied" = "已复制";
 "Copy path" = "复制路径";
 "Copy link" = "复制链接";

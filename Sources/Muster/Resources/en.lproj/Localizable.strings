@@ -812,6 +812,7 @@
 "Jump to" = "Jump to";
 
 "Reset position" = "Reset position";
-"Click to open · Drag to move." = "Click to open · Drag to move.";
+"Click to pin or close · Esc to close · Drag to move." = "Click to pin or close · Esc to close · Drag to move.";
+"Copied" = "Copied";
 "Copy path" = "Copy path";
 "Copy link" = "Copy link";

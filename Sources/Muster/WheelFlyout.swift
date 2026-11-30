@@ -28,7 +28,7 @@ struct WheelFlyout: View {
             }
         case .websites where !preferences.websites.isEmpty:
             return preferences.websites.map { url in
-                Row(label: url.host ?? url.absoluteString, help: url.absoluteString, symbol: "globe", link: url) {
+                Row(label: Self.clipPreview(url.absoluteString).label, help: url.absoluteString, symbol: "globe", isLink: true, link: url) {
                     wheel.openWebsite(url)
                 }
             }
@@ -37,8 +37,7 @@ struct WheelFlyout: View {
                 let preview = Self.clipPreview(text)
                 return Row(label: preview.label, help: text, symbol: preview.isLink ? "link" : "doc.on.doc",
                            isLink: preview.isLink) {
-                    preferences.restore(text)
-                    wheel.collapse()
+                    wheel.restoreClip(text)
                 }
             }
         case .actions:
@@ -71,9 +70,10 @@ struct WheelFlyout: View {
 
     var popupSize: CGSize {
         let values = rows
-        let font = NSFont.systemFont(ofSize: 12)
+        let font = NSFont.preferredFont(forTextStyle: .callout)
         let width = values.map { ($0.label as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
-        return CGSize(width: min(ceil(width) + 44, module == .websites ? 176 : 244),
+        let rowInsets: CGFloat = 2 * 4 + 2 * 7 + 14 + 7 // Panel, button, icon and icon-to-label gap.
+        return CGSize(width: min(ceil(width) + rowInsets + 2, module == .websites ? 176 : 244),
                       height: CGFloat(values.count * 28 + 8 + 23))
     }
 
@@ -128,7 +128,6 @@ struct WheelFlyout: View {
                     .lineLimit(1)
                     .truncationMode(row.isLink ? .middle : .tail)
                     .foregroundStyle(hovered == index ? T.accent : T.fg)
-                Spacer(minLength: 0)
             }
             .padding(.horizontal, 7)
             .frame(maxWidth: .infinity, alignment: .leading)

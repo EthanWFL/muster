@@ -106,7 +106,7 @@ import MusterCore
         #expect(!plain.isLink && plain.label.hasPrefix("https://"))
     }
 
-    @Test func projectSectorOpensAnAdjacentFlyoutWithoutGrowingTheWheel() throws {
+    @Test func emptyProjectSectorOpensConfigurationFlyoutWithoutGrowingWheel() throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -127,6 +127,37 @@ import MusterCore
         #expect(!popup.frame.intersects(frame.insetBy(dx: 1, dy: 1)))
         wheel.collapse()
         #expect(!popup.isVisible)
+    }
+
+    @Test func projectListFitsNearScreenEdgeWithoutGrowingWheel() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: folder) }
+        let store = ProjectStore(url: folder.appendingPathComponent("projects.json"))
+        _ = try await store.add(folder.path)
+        _ = try await store.setWheelMember(folder.path, true)
+        let model = PanelModel(projectStore: store, projectDefaults: defaults)
+        model.projects.load()
+        await model.projects.operationTask?.value
+        let area = try #require(NSScreen.main).visibleFrame
+        defaults.set(NSStringFromPoint(CGPoint(x: area.maxX - 1, y: area.maxY - 1)), forKey: "MusterProjectWheelCenter")
+        let wheel = model.projects.wheel
+        let existing = Set(NSApplication.shared.windows.map(ObjectIdentifier.init))
+        wheel.toggle()
+        defer { if wheel.isVisible { wheel.toggle() } }
+        wheel.enteredHub()
+        let disk = try #require(NSApplication.shared.windows.first { !existing.contains(ObjectIdentifier($0)) && $0.isVisible && $0.frame.width == ProjectWheelController.diameter })
+        wheel.activateModule(.projects)
+        #expect(wheel.visibleEntries.map(\.id) == [folder.path])
+        #expect(disk.frame.width == ProjectWheelController.diameter)
+        let popup = try #require(NSApplication.shared.windows.first {
+            guard let host = $0.contentView as? NSHostingView<WheelFlyout> else { return false }
+            return $0.isVisible && host.rootView.wheel === wheel && host.rootView.module == .projects
+        })
+        #expect(area.contains(popup.frame))
+        #expect(!popup.frame.intersects(disk.frame.insetBy(dx: 1, dy: 1)))
     }
 
     @Test func wheelAnchorsRememberTheirSectionIndependentlyOfSettings() {
@@ -183,13 +214,28 @@ extension WheelConfigurationTests {
         func slot(_ x: CGFloat, _ y: CGFloat) -> Int? {
             WheelSector.index(at: CGPoint(x: x, y: y), count: WheelModule.allCases.count)
         }
+        #expect(WheelModule.websites.sector.angle == 0)
+        #expect(WheelModule.actions.sector.angle == .pi)
         #expect(slot(d / 2, 1) == 0)
         #expect(slot(d - 1, d / 2) == 1)
         #expect(slot(d / 2, d - 1) == 2)
         #expect(slot(1, d / 2) == 3)
     }
 
-    @Test func clickTogglesWheelExpansion() throws {
+    @Test func pointerTrajectoryFollowsListAfterScreenEdgePlacement() {
+        let list = CGRect(x: 20, y: 30, width: 100, height: 160)
+        for start in [CGPoint(x: 0, y: 10), CGPoint(x: 150, y: 10),
+                      CGPoint(x: 0, y: 210), CGPoint(x: 150, y: 210)] {
+            let target = CGPoint(x: list.midX, y: list.minY + 14)
+            let step = CGPoint(x: (target.x - start.x) / 10, y: (target.y - start.y) / 10)
+            #expect(ProjectWheelController.headsTowardFlyout(from: start, to: CGPoint(x: start.x + step.x, y: start.y + step.y), frame: list))
+            #expect(!ProjectWheelController.headsTowardFlyout(from: start, to: CGPoint(x: start.x - step.x, y: start.y - step.y), frame: list))
+        }
+        // Getting closer to a corner alone does not mean the pointer is going into the list.
+        #expect(!ProjectWheelController.headsTowardFlyout(from: .zero, to: CGPoint(x: 10, y: 1), frame: list))
+    }
+
+    @Test func clickPinsPreviewAndEscapeClosesPinnedWheel() async throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -198,11 +244,19 @@ extension WheelConfigurationTests {
         wheel.toggle()
         defer { if wheel.isVisible { wheel.toggle() } }
         wheel.enteredHub()
-        #expect(wheel.expanded)
+        #expect(wheel.expanded && !wheel.pinned)
         wheel.toggleExpanded()
-        #expect(!wheel.expanded)
+        wheel.track(false)
+        try await Task.sleep(for: .milliseconds(180))
+        #expect(wheel.expanded && wheel.pinned)
         wheel.toggleExpanded()
-        #expect(wheel.expanded)
+        #expect(!wheel.expanded && !wheel.pinned)
+        wheel.toggleExpanded()
+        #expect(wheel.expanded && wheel.pinned)
+        let panel = try #require(NSApp.windows.first { $0.isVisible && $0.canBecomeKey && $0.frame.width == ProjectWheelController.diameter && $0 is NSPanel })
+        let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        panel.sendEvent(escape)
+        #expect(!wheel.expanded && !wheel.pinned)
     }
 
     @Test func resettingWheelPositionClearsTheSavedAnchor() throws {

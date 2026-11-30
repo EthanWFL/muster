@@ -20,9 +20,23 @@ struct WheelProject: Equatable, Identifiable {
     let name: String
 }
 
+private final class WheelPanel: NSPanel {
+    var onEscape: (() -> Void)?
+    override var canBecomeKey: Bool { onEscape != nil }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, event.keyCode == 53, let onEscape {
+            onEscape()
+            return
+        }
+        super.sendEvent(event)
+    }
+}
+
 @MainActor
 final class ProjectWheelController: NSObject, ObservableObject {
     @Published private(set) var isVisible = false
+    @Published private(set) var pinned = false
     @Published private(set) var expanded = false
     @Published private(set) var entries: [WheelProject] = []
     @Published private(set) var activeModule: WheelModule?
@@ -40,7 +54,7 @@ final class ProjectWheelController: NSObject, ObservableObject {
     private var preferenceObservation: AnyCancellable?
     private var orderObservation: AnyCancellable?
     private let defaults: UserDefaults
-    private var panel: NSPanel?
+    private var panel: WheelPanel?
     private var anchor: CGPoint = .zero
     private var expandedCenter: CGPoint?
     private var hoverBeforeResize: CGPoint?
@@ -96,6 +110,7 @@ final class ProjectWheelController: NSObject, ObservableObject {
 
     func toggle() {
         if isVisible {
+            releasePin()
             pendingCollapse?.cancel()
             expandTask?.cancel()
             noticeTask?.cancel()
@@ -117,7 +132,7 @@ final class ProjectWheelController: NSObject, ObservableObject {
         let saved = defaults.string(forKey: Self.positionKey).map(NSPointFromString)
         anchor = saved.flatMap { point in NSScreen.screens.contains { $0.frame.contains(point) } ? point : nil }
             ?? CGPoint(x: screen.visibleFrame.maxX - 60, y: screen.visibleFrame.midY)
-        let window = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+        let window = WheelPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                              backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.isOpaque = false
@@ -191,15 +206,34 @@ final class ProjectWheelController: NSObject, ObservableObject {
     }
 
     func toggleExpanded() {
-        if expanded { collapse() } else { enteredHub() }
+        if pinned { collapse(); return }
+        guard isVisible, let panel else { return }
+        enteredHub()
+        pendingCollapse?.cancel()
+        pinned = true
+        panel.onEscape = { [weak self] in self?.collapse() }
+        panel.makeKey()
+    }
+
+    private func releasePin() {
+        guard pinned else { return }
+        pinned = false
+        panel?.onEscape = nil
+        if let panel, panel.isKeyWindow {
+            panel.orderOut(nil)
+            panel.orderFrontRegardless()
+        }
     }
 
     func track(_ inside: Bool) {
         pendingCollapse?.cancel()
         if inside && flyout?.frame.contains(NSEvent.mouseLocation) == true { hoverModule(nil) }
-        guard !inside, expanded else { return }
+        guard !inside, expanded, !pinned else { return }
+        let towardList = flyout.flatMap { popup in lastModulePoint.map {
+            Self.headsTowardFlyout(from: $0, to: NSEvent.mouseLocation, frame: popup.frame)
+        } } ?? false
         pendingCollapse = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(120))
+            try? await Task.sleep(for: .milliseconds(towardList ? 400 : 120))
             guard !Task.isCancelled, let self, self.press == nil,
                   self.panel?.frame.contains(NSEvent.mouseLocation) == false,
                   self.flyout?.frame.contains(NSEvent.mouseLocation) != true else { return }
@@ -208,6 +242,7 @@ final class ProjectWheelController: NSObject, ObservableObject {
     }
 
     func collapse() {
+        releasePin()
         resetModule()
         expandTask?.cancel()
         pendingCollapse?.cancel()
@@ -221,7 +256,7 @@ final class ProjectWheelController: NSObject, ObservableObject {
         guard let press else { return }
         let dx = mouse.x - press.mouse.x, dy = mouse.y - press.mouse.y
         guard dragging || hypot(dx, dy) >= 4 else { return }
-        if !dragging { resetModule(); expandTask?.cancel() }
+        if !dragging { releasePin(); resetModule(); expandTask?.cancel() }
         dragging = true
         expanded = false
         anchor = CGPoint(x: press.center.x + dx, y: press.center.y + dy)
@@ -243,9 +278,7 @@ final class ProjectWheelController: NSObject, ObservableObject {
         defaults.removeObject(forKey: Self.positionKey)
         guard let screen = screen(at: NSEvent.mouseLocation) else { return }
         anchor = CGPoint(x: screen.visibleFrame.maxX - 60, y: screen.visibleFrame.midY)
-        resetModule()
-        expanded = false
-        if isVisible { layout() }
+        collapse()
     }
 
     func open(_ entry: WheelProject) {
@@ -274,6 +307,22 @@ final class ProjectWheelController: NSObject, ObservableObject {
         flyout = nil
     }
 
+    // Project the pointer's motion onto the near edge of the actual popup, including when it flips at a screen edge.
+    static func headsTowardFlyout(from start: CGPoint, to end: CGPoint, frame: CGRect) -> Bool {
+        let dx = end.x - start.x, dy = end.y - start.y
+        if dx != 0 {
+            let edge = dx > 0 ? frame.minX : frame.maxX
+            let t = (edge - start.x) / dx
+            if t > 0, (frame.minY...frame.maxY).contains(start.y + t * dy) { return true }
+        }
+        if dy != 0 {
+            let edge = dy > 0 ? frame.minY : frame.maxY
+            let t = (edge - start.y) / dy
+            if t > 0, (frame.minX...frame.maxX).contains(start.x + t * dx) { return true }
+        }
+        return false
+    }
+
     func hoverModule(_ module: WheelModule?) {
         if module != nil, let previous = hoverBeforeResize {
             let mouse = NSEvent.mouseLocation
@@ -281,14 +330,11 @@ final class ProjectWheelController: NSObject, ObservableObject {
             hoverBeforeResize = nil
         }
         let mouse = NSEvent.mouseLocation
-        let approaching = flyout.map { popup in
-            let f = popup.frame
-            func distance(_ p: CGPoint) -> CGFloat {
-                return hypot(max(f.minX - p.x, p.x - f.maxX, 0), max(f.minY - p.y, p.y - f.maxY, 0))
-            }
-            return lastModulePoint.map { distance(mouse) + 0.5 < distance($0) } ?? false
-        } ?? false
-        lastModulePoint = mouse
+        let approaching = flyout.flatMap { popup in lastModulePoint.map {
+            Self.headsTowardFlyout(from: $0, to: mouse, frame: popup.frame)
+        } } ?? false
+        if module != nil { lastModulePoint = mouse }
+        // Renew the dwell while moving down the corridor. Resting on another icon still selects it.
         guard candidate != module || (approaching && module != activeModule) else { return }
         selectionTask?.cancel()
         candidate = module
@@ -302,6 +348,8 @@ final class ProjectWheelController: NSObject, ObservableObject {
 
     func activateModule(_ module: WheelModule) {
         guard expanded, preferences.modules.contains(module), activeModule != module else { return }
+        selectionTask?.cancel()
+        candidate = nil
         closeFlyout()
         activeModule = module
         let popup = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -326,9 +374,7 @@ final class ProjectWheelController: NSObject, ObservableObject {
               let area = screen(at: anchor)?.visibleFrame else { return }
         let size = WheelFlyout(wheel: self, preferences: preferences, module: module).popupSize
         guard size.width > 0, size.height > 0 else { return }
-        let modules = preferences.modules
-        guard let index = modules.firstIndex(of: module) else { return }
-        let angle = WheelSector(index: index, count: modules.count).angle
+        let angle = module.sector.angle
         flyout.setFrame(Self.flyoutFrame(disk: disk, size: size, area: area, angle: angle), display: true)
     }
 
@@ -378,14 +424,20 @@ final class ProjectWheelController: NSObject, ObservableObject {
         }
     }
 
-    private func showNotice(_ message: String) {
+    func restoreClip(_ text: String) {
+        guard preferences.restore(text) else { return }
+        collapse()
+        showNotice(L10n.t("Copied"), isError: false)
+    }
+
+    private func showNotice(_ message: String, isError: Bool = true) {
         notice = message
         noticeTask?.cancel()
         noticePanel?.orderOut(nil)
         noticePanel = nil
 
         guard let disk = panel?.frame, let area = screen(at: anchor)?.visibleFrame else {
-            scheduleNoticeClear()
+            scheduleNoticeClear(isError: isError)
             return
         }
         let width = min(max((message as NSString).size(withAttributes: [
@@ -404,17 +456,17 @@ final class ProjectWheelController: NSObject, ObservableObject {
         popup.level = .floating
         popup.hidesOnDeactivate = false
         popup.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        let host = NSHostingView(rootView: WheelNotice(message: message).frame(width: size.width, height: size.height))
+        let host = NSHostingView(rootView: WheelNotice(message: message, isError: isError).frame(width: size.width, height: size.height))
         host.sizingOptions = []
         popup.contentView = host
         noticePanel = popup
         popup.orderFrontRegardless()
-        scheduleNoticeClear()
+        scheduleNoticeClear(isError: isError)
     }
 
-    private func scheduleNoticeClear() {
+    private func scheduleNoticeClear(isError: Bool) {
         noticeTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(4))
+            try? await Task.sleep(for: .seconds(isError ? 4 : 1))
             guard !Task.isCancelled else { return }
             self?.notice = nil
             self?.noticePanel?.orderOut(nil)
@@ -453,6 +505,13 @@ struct WheelSector: Shape {
     }
 }
 
+extension WheelModule {
+    var sector: WheelSector {
+        let slots = Self.allCases
+        return WheelSector(index: slots.firstIndex(of: self)!, count: slots.count)
+    }
+}
+
 private struct WheelModuleRing: View {
     @ObservedObject var wheel: ProjectWheelController
     @ObservedObject var preferences: WheelPreferences
@@ -465,8 +524,7 @@ private struct WheelModuleRing: View {
         ZStack {
             Circle().fill(T.card)
             ForEach(modules) { module in
-                if let slot = slots.firstIndex(of: module) {
-                    let sector = WheelSector(index: slot, count: slots.count)
+                    let sector = module.sector
                     let selected = wheel.activeModule == module
                     sector.fill(selected && !wheel.pointerInFlyout ? T.accentSoft : T.card)
                         .contentShape(sector)
@@ -478,7 +536,6 @@ private struct WheelModuleRing: View {
                         .offset(x: 41 * cos(sector.angle), y: 41 * sin(sector.angle))
                         .help(module.title)
                         .accessibilityHidden(true)
-                }
             }
             if modules.isEmpty {
                 Button(L10n.t("Wheel configuration"), action: wheel.openConfiguration).font(T.micro).offset(y: 38)
@@ -515,9 +572,8 @@ private struct ProjectWheelFace: View {
     @State private var blinkFrame: NSImage?
 
     private var direction: CGPoint {
-        guard !reduceMotion, wheel.expanded, let active = wheel.activeModule,
-              let index = wheel.preferences.modules.firstIndex(of: active) else { return .zero }
-        let angle = WheelSector(index: index, count: wheel.preferences.modules.count).angle
+        guard !reduceMotion, wheel.expanded, let active = wheel.activeModule else { return .zero }
+        let angle = active.sector.angle
         return CGPoint(x: cos(angle), y: sin(angle))
     }
 
@@ -562,7 +618,9 @@ private struct ProjectWheelFace: View {
                 Button(L10n.t("Reset position")) { wheel.resetPosition() }
             }
             .accessibilityLabel(L10n.t("Project wheel"))
-            .help(L10n.t("Click to open · Drag to move."))
+            .accessibilityAddTraits(wheel.pinned ? .isSelected : [])
+            .accessibilityAction { wheel.toggleExpanded() }
+            .help(L10n.t("Click to pin or close · Esc to close · Drag to move."))
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         .onHover { wheel.track($0) }
         .task(id: wheel.blinkRequest) {
@@ -580,11 +638,12 @@ private struct ProjectWheelFace: View {
 
 private struct WheelNotice: View {
     let message: String
+    let isError: Bool
 
     var body: some View {
         Text(message)
             .font(T.micro)
-            .foregroundStyle(T.red)
+            .foregroundStyle(isError ? T.red : T.fg)
             .multilineTextAlignment(.leading)
             .lineLimit(2)
             .padding(.horizontal, 10)
