@@ -42,7 +42,7 @@ final class ProjectWheelController: NSObject, ObservableObject {
     @Published private(set) var activeModule: WheelModule?
     @Published private(set) var notice: String?
     let preferences: WheelPreferences
-    var onOpenPage: ((PanelModel.ManagementPage) -> Void)?
+    var onOpenPage: ((PanelModel.ManagementPage, WheelSettingsSection?) -> Void)?
     @Published var pointerInFlyout = false
     private var lastModulePoint: CGPoint?
     private var flyout: NSPanel?
@@ -50,7 +50,7 @@ final class ProjectWheelController: NSObject, ObservableObject {
     private var noticeTask: Task<Void, Never>?
     private var allEntries: [WheelProject] = []
     private var selectionTask: Task<Void, Never>?
-    private var candidate: WheelModule?
+    @Published private(set) var candidate: WheelModule?
     private var preferenceObservation: AnyCancellable?
     private var orderObservation: AnyCancellable?
     private let defaults: UserDefaults
@@ -210,6 +210,7 @@ final class ProjectWheelController: NSObject, ObservableObject {
         guard isVisible, let panel else { return }
         enteredHub()
         pendingCollapse?.cancel()
+        selectionTask?.cancel()
         pinned = true
         panel.onEscape = { [weak self] in self?.collapse() }
         panel.makeKey()
@@ -324,7 +325,7 @@ final class ProjectWheelController: NSObject, ObservableObject {
     }
 
     func hoverModule(_ module: WheelModule?) {
-        if module != nil, let previous = hoverBeforeResize {
+        if !pinned, module != nil, let previous = hoverBeforeResize {
             let mouse = NSEvent.mouseLocation
             guard hypot(mouse.x - previous.x, mouse.y - previous.y) > 3 else { return }
             hoverBeforeResize = nil
@@ -338,7 +339,7 @@ final class ProjectWheelController: NSObject, ObservableObject {
         guard candidate != module || (approaching && module != activeModule) else { return }
         selectionTask?.cancel()
         candidate = module
-        guard let module, module != activeModule else { return }
+        guard !pinned, let module, module != .chat, module != activeModule else { return }
         selectionTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(approaching ? 350 : 150)) } catch { return }
             guard self?.flyout?.frame.contains(NSEvent.mouseLocation) != true else { return }
@@ -350,6 +351,10 @@ final class ProjectWheelController: NSObject, ObservableObject {
         guard expanded, preferences.modules.contains(module), activeModule != module else { return }
         selectionTask?.cancel()
         candidate = nil
+        if module == .chat {
+            openPage(.chat)
+            return
+        }
         closeFlyout()
         activeModule = module
         let popup = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -397,9 +402,9 @@ final class ProjectWheelController: NSObject, ObservableObject {
         openPage(.wheel)
     }
 
-    func openPage(_ page: PanelModel.ManagementPage) {
+    func openPage(_ page: PanelModel.ManagementPage, section: WheelSettingsSection? = nil) {
         collapse()
-        onOpenPage?(page)
+        onOpenPage?(page, section)
     }
 
     func openWebsite(_ url: URL) {
@@ -526,7 +531,8 @@ private struct WheelModuleRing: View {
             ForEach(modules) { module in
                     let sector = module.sector
                     let selected = wheel.activeModule == module
-                    sector.fill(selected && !wheel.pointerInFlyout ? T.accentSoft : T.card)
+                    let highlighted = (selected && !wheel.pointerInFlyout) || (wheel.candidate == module && (wheel.pinned || module == .chat))
+                    sector.fill(highlighted ? T.accentSoft : T.card)
                         .contentShape(sector)
                         .help(module.title)
                         .pointerCursor()

@@ -720,7 +720,7 @@
 /* Desktop wheel */
 "Websites" = "Websites";
 "Clipboard" = "Clipboard";
-"Quick settings" = "Quick settings";
+"Choose quick projects" = "Choose quick projects";
 "Wheel configuration" = "Wheel configuration";
 "Wheel setup" = "Wheel setup";
 "Visible entries" = "Visible entries";
@@ -735,7 +735,7 @@
 "Clear clipboard history" = "Clear clipboard history";
 "Hide wheel" = "Hide wheel";
 "Enable clipboard history…" = "Enable clipboard history…";
-"No copied text yet" = "No copied text yet";
+"Copy text to see it here" = "Copy text to see it here";
 "Whitespace" = "Whitespace";
 "Install Google Chrome to open websites." = "Install Google Chrome to open websites.";
 "Choose up to six wheel projects." = "Choose up to six wheel projects.";

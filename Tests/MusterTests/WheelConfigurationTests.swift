@@ -43,7 +43,8 @@ import MusterCore
         prefs.removeWebsite(prefs.websites[0]); #expect(!prefs.addWebsite("example.org/path/1"))
         prefs.toggle(.clipboard)
         let next = WheelPreferences(defaults: defaults)
-        #expect(next.websites == prefs.websites && next.modules == [.projects,.websites,.actions])
+        #expect(next.websites == prefs.websites && next.modules == [.projects,.websites,.chat])
+        #expect(WheelModule.chat.rawValue == "actions")
     }
 
     @Test func wheelProjectOrderIsManualAndPersists() throws {
@@ -179,17 +180,17 @@ import MusterCore
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = PanelModel(projectDefaults: defaults)
         let wheel = model.projects.wheel
-        wheel.onOpenPage = { model.managementPage = $0 }
+        wheel.onOpenPage = { page, section in
+            if let section { model.showWheelSection(section) } else { model.managementPage = page }
+        }
         defer { wheel.onOpenPage = nil; if wheel.isVisible { wheel.toggle() } }
         wheel.toggle()
-        wheel.enteredHub(); wheel.activateModule(.actions)
-        #expect(wheel.activeModule == .actions)
+        wheel.enteredHub()
         wheel.openConfiguration()
         #expect(model.managementPage == .wheel && !model.showsSettings && !wheel.expanded)
-        wheel.enteredHub(); wheel.activateModule(.actions)
-        wheel.openPage(.chat)
+        wheel.enteredHub(); wheel.activateModule(.chat)
         #expect(model.managementPage == .chat && !wheel.expanded && wheel.activeModule == nil)
-        wheel.enteredHub(); wheel.activateModule(.actions); wheel.toggle()
+        wheel.enteredHub(); wheel.toggle()
         #expect(!wheel.isVisible && wheel.activeModule == nil)
         model.showsSettings = false
         #expect(model.managementPage == .workspace)
@@ -209,13 +210,13 @@ import MusterCore
 
 extension WheelConfigurationTests {
     @Test func wheelSectorsKeepFixedSlotsWhenModulesChange() {
-        #expect(WheelModule.allCases == [.projects, .websites, .clipboard, .actions])
+        #expect(WheelModule.allCases == [.projects, .websites, .clipboard, .chat])
         let d = ProjectWheelController.diameter
         func slot(_ x: CGFloat, _ y: CGFloat) -> Int? {
             WheelSector.index(at: CGPoint(x: x, y: y), count: WheelModule.allCases.count)
         }
         #expect(WheelModule.websites.sector.angle == 0)
-        #expect(WheelModule.actions.sector.angle == .pi)
+        #expect(WheelModule.chat.sector.angle == .pi)
         #expect(slot(d / 2, 1) == 0)
         #expect(slot(d - 1, d / 2) == 1)
         #expect(slot(d / 2, d - 1) == 2)
@@ -246,8 +247,14 @@ extension WheelConfigurationTests {
         wheel.enteredHub()
         #expect(wheel.expanded && !wheel.pinned)
         wheel.toggleExpanded()
+        wheel.activateModule(.projects)
+        wheel.hoverModule(.websites)
+        #expect(wheel.candidate == .websites)
         wheel.track(false)
-        try await Task.sleep(for: .milliseconds(180))
+        try await Task.sleep(for: .milliseconds(420))
+        #expect(wheel.activeModule == .projects)
+        wheel.activateModule(.websites)
+        #expect(wheel.activeModule == .websites)
         #expect(wheel.expanded && wheel.pinned)
         wheel.toggleExpanded()
         #expect(!wheel.expanded && !wheel.pinned)

@@ -721,7 +721,7 @@
 /* Desktop wheel */
 "Websites" = "网站";
 "Clipboard" = "剪贴板";
-"Quick settings" = "快捷设置";
+"Choose quick projects" = "选择快捷项目";
 "Wheel configuration" = "轮盘配置";
 "Wheel setup" = "轮盘配置";
 "Visible entries" = "入口开关";
@@ -736,7 +736,7 @@
 "Clear clipboard history" = "清空剪贴板历史";
 "Hide wheel" = "隐藏轮盘";
 "Enable clipboard history…" = "开启剪贴板历史…";
-"No copied text yet" = "暂无复制记录";
+"Copy text to see it here" = "复制一段文字后会出现在这里";
 "Whitespace" = "空白文本";
 "Install Google Chrome to open websites." = "请安装 Google Chrome 后再打开网站。";
 "Choose up to six wheel projects." = "轮盘最多可勾选六个项目。";

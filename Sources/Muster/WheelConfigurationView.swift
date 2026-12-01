@@ -2,14 +2,14 @@ import AppKit
 import SwiftUI
 
 enum WheelModule: String, CaseIterable, Identifiable {
-    case projects, websites, clipboard, actions
+    case projects, websites, clipboard, chat = "actions" // Preserve the saved visibility of the fourth slot.
     var id: Self { self }
     var symbol: String {
         switch self {
         case .projects: return "folder"
         case .websites: return "globe"
         case .clipboard: return "list.clipboard"
-        case .actions: return "gearshape"
+        case .chat: return "bubble.left"
         }
     }
     var title: String {
@@ -17,7 +17,7 @@ enum WheelModule: String, CaseIterable, Identifiable {
         case .projects: return L10n.t("Projects")
         case .websites: return L10n.t("Websites")
         case .clipboard: return L10n.t("Clipboard")
-        case .actions: return L10n.t("Quick settings")
+        case .chat: return L10n.t("Chat")
         }
     }
 }

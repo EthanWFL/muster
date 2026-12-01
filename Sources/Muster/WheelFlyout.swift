@@ -14,14 +14,14 @@ struct WheelFlyout: View {
         var isLink = false
         var path: String?
         var link: URL?
-        let action: () -> Void
+        var action: (() -> Void)? = nil
     }
 
     private var rows: [Row] {
         switch module {
         case .projects:
             guard !wheel.visibleEntries.isEmpty else {
-                return [Row(label: L10n.t("Wheel configuration"), symbol: "gearshape", action: wheel.openConfiguration)]
+                return [Row(label: L10n.t("Choose quick projects"), symbol: "folder.badge.plus") { wheel.openPage(.wheel, section: .projects) }]
             }
             return wheel.visibleEntries.map { entry in
                 Row(label: entry.name, help: entry.id, symbol: "folder", path: entry.id) { wheel.open(entry) }
@@ -40,16 +40,14 @@ struct WheelFlyout: View {
                     wheel.restoreClip(text)
                 }
             }
-        case .actions:
-            return [Row(label: L10n.t("Chat"), symbol: "bubble.left") { wheel.openPage(.chat) },
-                    Row(label: L10n.t("Wheel configuration"), symbol: ProjectWheelToggle.symbol,
-                        action: wheel.openConfiguration),
-                    Row(label: L10n.t("Hide wheel"), symbol: "eye.slash", action: wheel.toggle)]
+        case .chat:
+            return []
+        case .clipboard where preferences.recording:
+            return [Row(label: L10n.t("Copy text to see it here"))]
         case .clipboard:
-            let label = preferences.recording ? "No copied text yet" : "Enable clipboard history…"
-            return [Row(label: L10n.t(label), symbol: "clipboard", action: wheel.openConfiguration)]
+            return [Row(label: L10n.t("Enable clipboard history…"), symbol: "clipboard") { wheel.openPage(.wheel, section: .clipboard) }]
         case .websites:
-            return [Row(label: L10n.t("Add website"), symbol: "plus", action: wheel.openConfiguration)]
+            return [Row(label: L10n.t("Add website"), symbol: "plus") { wheel.openPage(.wheel, section: .websites) }]
         }
     }
 
@@ -117,27 +115,31 @@ struct WheelFlyout: View {
     }
 
     @ViewBuilder private func rowButton(_ index: Int, _ row: Row) -> some View {
-        Button(action: row.action) {
-            HStack(spacing: 7) {
-                Image(systemName: row.symbol)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(hovered == index ? T.accent : T.muted)
-                    .frame(width: 14)
-                    .accessibilityHidden(true)
-                Text(verbatim: row.label)
-                    .lineLimit(1)
-                    .truncationMode(row.isLink ? .middle : .tail)
-                    .foregroundStyle(hovered == index ? T.accent : T.fg)
+        if let action = row.action {
+            Button(action: action) {
+                HStack(spacing: 7) {
+                    Image(systemName: row.symbol)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(hovered == index ? T.accent : T.muted)
+                        .frame(width: 14)
+                        .accessibilityHidden(true)
+                    Text(verbatim: row.label)
+                        .lineLimit(1)
+                        .truncationMode(row.isLink ? .middle : .tail)
+                        .foregroundStyle(hovered == index ? T.accent : T.fg)
+                }
+                .padding(.horizontal, 7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: 28)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 7)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: 28)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .help(row.help ?? row.label)
+            .background(RoundedRectangle(cornerRadius: 4).fill(hovered == index ? T.accentSoft : .clear))
+            .onHover { inside in if inside { hovered = index } else if hovered == index { hovered = nil } }
+        } else {
+            Text(verbatim: row.label).foregroundStyle(T.muted).padding(.horizontal, 7).frame(height: 28)
         }
-        .buttonStyle(.plain)
-        .help(row.help ?? row.label)
-        .background(RoundedRectangle(cornerRadius: 4).fill(hovered == index ? T.accentSoft : .clear))
-        .onHover { inside in if inside { hovered = index } else if hovered == index { hovered = nil } }
     }
 
     private func copy(_ text: String) {

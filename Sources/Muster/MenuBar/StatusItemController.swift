@@ -43,10 +43,11 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] sessions, _ in self?.updateSessionCounts(sessions) }
 
-        model.projects.wheel.onOpenPage = { [weak self] page in
+        model.projects.wheel.onOpenPage = { [weak self] page, section in
             guard let self else { return }
             self.closeIfShown()
-            self.model.managementPage = page
+            if let section { self.model.showWheelSection(section) }
+            else { self.model.managementPage = page }
             self.management.open()
         }
         SettingsCoordinator.shared.onOpenPanel = { [weak self] in
