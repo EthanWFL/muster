@@ -70,7 +70,7 @@ struct WheelFlyout: View {
         let values = rows
         let font = NSFont.preferredFont(forTextStyle: .callout)
         let width = values.map { ($0.label as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
-        let rowInsets: CGFloat = 2 * 4 + 2 * 7 + 14 + 7 // Panel, button, icon and icon-to-label gap.
+        let rowInsets: CGFloat = 43 // Panel padding (8), button padding (14), icon (14), spacing (7).
         return CGSize(width: min(ceil(width) + rowInsets + 2, module == .websites ? 176 : 244),
                       height: CGFloat(values.count * 28 + 8 + 23))
     }
