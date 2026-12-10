@@ -1,5 +1,8 @@
 import Foundation
 
+/// Unannotated records older than this are only a cache of a transcript; drop them.
+private let sessionRetention: TimeInterval = 90 * 24 * 60 * 60
+
 public struct SessionAnnotation: Codable, Equatable, Sendable {
     public var title: String
     public var categoryID: UUID?
@@ -11,6 +14,11 @@ public struct SessionAnnotation: Codable, Equatable, Sendable {
                 notes: String = "", artifactDirectory: String? = nil) {
         self.title = title; self.categoryID = categoryID; self.needsAttention = needsAttention
         self.notes = notes; self.artifactDirectory = artifactDirectory
+    }
+
+    /// Nothing the user wrote is lost by discarding a record whose annotation is empty.
+    public var isEmpty: Bool {
+        title.isEmpty && categoryID == nil && !needsAttention && notes.isEmpty && artifactDirectory == nil
     }
 
     /// Undo only fields written by this change; preserve independent later edits.
@@ -143,6 +151,20 @@ public actor SessionCatalog {
             }
             return changed
         }
+    }
+
+    /// Drop unannotated records nobody has touched for the retention window. Nothing permanent is
+    /// recorded: a transcript still on disk reappears on the next scan.
+    public func prune(now: Date = Date()) throws -> (removed: Int, snapshot: SessionCatalogSnapshot) {
+        var removed = 0
+        let snapshot = try transact { state in
+            let cutoff = now.addingTimeInterval(-sessionRetention)
+            let stale = state.sessions.filter { $0.value.lastActivityAt < cutoff && $0.value.annotation.isEmpty }.map(\.key)
+            for key in stale { state.sessions[key] = nil }
+            removed = stale.count
+            return removed > 0
+        }
+        return (removed, snapshot)
     }
 
     public func edit(_ key: String, expected: SessionAnnotation, annotation: SessionAnnotation) throws -> SessionCatalogSnapshot {

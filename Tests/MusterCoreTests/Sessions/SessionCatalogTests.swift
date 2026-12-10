@@ -144,6 +144,51 @@ import Testing
         #expect(snapshot.sessions[0].annotation.title == "Title 2")
     }
 
+    @Test func prunesOnlyStaleUnannotatedRecordsAndCountsThem() async throws {
+        let tree = try TempTree()
+        let url = URL(fileURLWithPath: tree.path("library.json"))
+        let catalog = SessionCatalog(url: url)
+        let stale = session("stale", age: 91 * 86_400)
+        let title = session("title", age: 91 * 86_400), attention = session("attention", age: 91 * 86_400)
+        let notes = session("notes", age: 91 * 86_400), folder = session("folder", age: 91 * 86_400)
+        let categorized = session("categorized", age: 91 * 86_400), fresh = session("fresh", age: 89 * 86_400)
+        _ = try await catalog.ingest([stale, title, attention, notes, folder, categorized, fresh])
+        let category = try #require(try await catalog.createCategory(named: "Work").categories.first)
+        for (key, annotation) in [(title.key, SessionAnnotation(title: "Title")),
+                                  (attention.key, SessionAnnotation(needsAttention: true)),
+                                  (notes.key, SessionAnnotation(notes: "Note")),
+                                  (folder.key, SessionAnnotation(artifactDirectory: "/tmp")),
+                                  (categorized.key, SessionAnnotation(categoryID: category.id))] {
+            _ = try await catalog.edit(key, expected: .init(), annotation: annotation)
+        }
+        let before = try await catalog.load()
+        let pruned = try await catalog.prune(now: now)
+        #expect(pruned.removed == 1)
+        #expect(pruned.snapshot.revision == before.revision + 1)
+        #expect(pruned.snapshot.sessions.map(\.sessionID).sorted() == ["attention", "categorized", "folder", "fresh", "notes", "title"])
+
+        let repeated = try await catalog.prune(now: now)
+        #expect(repeated.removed == 0)
+        #expect(repeated.snapshot.revision == pruned.snapshot.revision)
+
+        // No tombstone: a transcript that still exists is picked up again by the next scan.
+        _ = try await catalog.ingest([stale])
+        #expect(try await catalog.load().sessions.contains { $0.sessionID == "stale" })
+    }
+
+    @Test func concurrentInstancesPruneWithoutDoubleCounting() async throws {
+        let tree = try TempTree()
+        let url = URL(fileURLWithPath: tree.path("library.json"))
+        let first = SessionCatalog(url: url), second = SessionCatalog(url: url)
+        _ = try await first.ingest([session("stale", age: 91 * 86_400), session("fresh")])
+        async let one = first.prune(now: now)
+        async let two = second.prune(now: now)
+        let (a, b) = try await (one, two)
+        #expect(a.removed + b.removed == 1)
+        let remaining = try await second.load()
+        #expect(remaining.sessions.map(\.sessionID) == ["fresh"])
+    }
+
     @Test func historyMergesLiveStateAndSearchesAnnotationsWithoutInferringRunningState() async throws {
         let tree = try TempTree()
         let catalog = SessionCatalog(url: URL(fileURLWithPath: tree.path("library.json")))

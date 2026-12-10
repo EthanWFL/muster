@@ -81,8 +81,14 @@ final class SessionLibraryModel: ObservableObject {
         observationTask = Task {
             // Keep successive scans ordered while allowing user edits between them.
             await previous?.value
-            do { publish(try await catalog.ingest(transcripts)) }
-            catch { show(error) }
+            do {
+                publish(try await catalog.ingest(transcripts))
+                let pruned = try await catalog.prune()
+                if pruned.removed > 0 {
+                    publish(pruned.snapshot)
+                    notice = L10n.t("Cleaned up %d unannotated old session records.", pruned.removed)
+                }
+            } catch { show(error) }
         }
     }
 
