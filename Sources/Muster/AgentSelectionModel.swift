@@ -29,6 +29,8 @@ final class AgentSelectionModel: ObservableObject {
         }
     }
     var isAutomatic: Bool { settings.managedAgentIDs == nil }
+    /// 本机已安装、但被排除在管理范围外的 Agent；空状态引导用。
+    var scopedOut: [AgentDescriptor] { state.detected.filter { !state.managedIDs.contains($0.id) } }
     func manages(_ id: String) -> Bool { state.managedIDs.contains(id) }
     func setManaged(_ id: String, _ enabled: Bool) {
         guard AgentRegistry.agent(id) != nil else { return }

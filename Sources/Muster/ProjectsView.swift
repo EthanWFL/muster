@@ -6,6 +6,7 @@ struct ProjectsView: View {
     @ObservedObject var projects: ProjectsModel
     @ObservedObject var library: SessionLibraryModel
     var onOpenWindow: (() -> Void)?
+    var onOpenSettings: (() -> Void)?
     @Environment(\.panelPresentation) private var presentation
     @FocusState private var searchFocused: Bool
     @State private var renaming: WorkspaceProject?
@@ -24,9 +25,12 @@ struct ProjectsView: View {
                             .modifier(SessionClientActions(model: model))
                             .id(project.id)
                     } else {
-                        emptyState("Your projects, in one place", symbol: "folder",
-                                   message: "Add a folder or import sessions to get started.")
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        VStack(spacing: T.s2) {
+                            emptyState("Your projects, in one place", symbol: "folder",
+                                       message: "Add a folder or import sessions to get started.")
+                            AgentScopeHint(scopedOut: model.agentSelection.scopedOut, openSettings: openAgentSettings)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
             }
@@ -84,6 +88,7 @@ struct ProjectsView: View {
                         emptyState(projects.search.isEmpty ? "No projects yet" : "No matching projects", symbol: "folder",
                                    message: projects.search.isEmpty ? "Add a folder or import sessions to get started." : "Try another project name or path.")
                         if projects.search.isEmpty {
+                            AgentScopeHint(scopedOut: model.agentSelection.scopedOut, openSettings: openAgentSettings)
                             Button(L10n.t("Add project")) { projects.chooseFolder() }
                                 .buttonStyle(PillButtonStyle(kind: .secondary)).disabled(projects.isWorking)
                                 .frame(maxWidth: .infinity)
@@ -320,6 +325,11 @@ struct ProjectsView: View {
                 }.background(RoundedRectangle(cornerRadius: T.r).fill(T.card))
             }
         }
+    }
+
+    private func openAgentSettings() {
+        model.showSettings(.agents)
+        if presentation == .popover { onOpenSettings?() }
     }
 
     private func emptyState(_ title: String, symbol: String, message: String) -> some View {

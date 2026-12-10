@@ -171,6 +171,9 @@ struct SessionLibraryView: View {
                     Image(systemName: "tray").font(.system(size: 28)).foregroundStyle(T.muted)
                     Text(L10n.t("No matching sessions")).font(T.section)
                     Text(L10n.t("Try History or import older sessions.")).font(T.small).foregroundStyle(T.muted)
+                    if model.sessionSearch.isEmpty, library.filter == .all {
+                        AgentScopeHint(scopedOut: model.agentSelection.scopedOut) { model.showSettings(.agents) }
+                    }
                     Button(L10n.t("Show all history")) {
                         library.scope = .history; library.filter = .all; model.sessionSearch = ""
                     }
