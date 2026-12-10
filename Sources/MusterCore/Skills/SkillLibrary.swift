@@ -1,5 +1,8 @@
 import Foundation
 
+/// Older versions are pruned; whatever a deployment or the undo journal still names stays on disk.
+private let revisionLimit = 10
+
 /// Serializes library edits and deployments. External paths are changed only by a reviewed plan.
 public actor SkillLibrary {
     public nonisolated let root: URL
@@ -51,6 +54,8 @@ public actor SkillLibrary {
     public func load() throws -> SkillLibrarySnapshot {
         try locked { state in
             try refreshSources(&state)
+            // Shrink a library written before versions were bounded, but never rewrite an unchanged one.
+            if pruneRevisions(&state) { try save(&state) }
             return snapshot(state)
         }
     }
@@ -1042,7 +1047,56 @@ public actor SkillLibrary {
             suspendedSkillIDs: Set((state.suspended ?? []).compactMap { $0.deployment?.skillID }),
             sourceIssues: issues, migrationIssues: legacy)
     }
-    private func save(_ state: inout State) throws { state.revision += 1; try persist(state) }
+    private func save(_ state: inout State) throws {
+        pruneRevisions(&state)
+        state.revision += 1
+        try persist(state)
+    }
+
+    /// Keep the newest versions and delete the rest from disk, except any revision a deployment,
+    /// a suspended deployment, or either side of a pending or recorded transaction still names.
+    @discardableResult
+    private func pruneRevisions(_ state: inout State) -> Bool {
+        var protected = Set(state.skills.map(\.revision))
+        protected.formUnion(state.deployments.map(\.revision))
+        for entry in state.suspended ?? [] {
+            if let revision = entry.deployment?.revision { protected.insert(revision) }
+        }
+        var transactions = state.history
+        if let pending = state.pending { transactions.append(pending) }
+        for transaction in transactions {
+            for change in transaction.changes {
+                if let revision = change.before?.revision { protected.insert(revision) }
+                if let revision = change.after?.revision { protected.insert(revision) }
+            }
+        }
+        var changed = false
+        for index in state.skills.indices {
+            let revisions = state.skills[index].revisions
+            guard revisions.count > revisionLimit else { continue }
+            let kept = Set(revisions.enumerated()
+                .sorted { $0.element.date == $1.element.date ? $0.offset > $1.offset : $0.element.date > $1.element.date }
+                .prefix(revisionLimit).map(\.element.id))
+            let dropped = revisions.filter { !kept.contains($0.id) }
+            guard !dropped.isEmpty else { continue }
+            state.skills[index].revisions = revisions.filter { kept.contains($0.id) }
+            changed = true
+            for revision in dropped where !protected.contains(revision.id) {
+                removeRevisionSnapshot(state.skills[index].id, revision.id)
+            }
+        }
+        return changed
+    }
+
+    /// Remove only the exact shape `storeRevision` writes: `skills/<id>/revisions/<digest>/`.
+    private func removeRevisionSnapshot(_ id: UUID, _ digest: String) {
+        guard digest.count == 64, digest.allSatisfy(\.isHexDigit) else { return }
+        let revisions = root.appendingPathComponent("skills/\(id.uuidString)/revisions").standardizedFileURL
+        let directory = revisions.appendingPathComponent(digest).standardizedFileURL
+        guard directory.lastPathComponent == digest,
+              directory.deletingLastPathComponent().path == revisions.path else { return }
+        try? fm.removeItem(at: directory)
+    }
     private func persist(_ state: State) throws {
         let url = root.appendingPathComponent("skills.json")
         let current = fm.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil

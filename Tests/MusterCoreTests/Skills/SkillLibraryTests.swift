@@ -400,6 +400,78 @@ extension SkillLibraryTests {
 }
 
 extension SkillLibraryTests {
+    private func publish(_ library: SkillLibrary, _ skill: SkillRecord, _ index: Int) async throws -> SkillRecord {
+        let text = "---\nname: \(skill.name)\ndescription: Version \(index)\n---\n\nBody \(index).\n"
+        return try #require(try await library.publish(skill.id, expectedRevision: skill.revision, text: text).skills.first)
+    }
+
+    private func revisionDirectories(_ f: SkillFixture, _ id: UUID) throws -> [String] {
+        try FileManager.default.contentsOfDirectory(
+            atPath: f.root.appendingPathComponent("library/skills/\(id.uuidString)/revisions").path)
+    }
+
+    @Test func keepsOnlyTheNewestTenVersionsOnDisk() async throws {
+        let f = try SkillFixture(); defer { f.cleanup() }
+        var skill = try #require(try await f.library.create(name: "keeper", description: "Version 0").skills.first)
+        let oldest = skill.revision
+        for index in 1...12 { skill = try await publish(f.library, skill, index) }
+        #expect(skill.revisions.count == 10)
+        #expect(!skill.revisions.contains { $0.id == oldest })
+        let directories = try revisionDirectories(f, skill.id)
+        #expect(directories.count == 10)
+        #expect(!directories.contains(oldest))
+    }
+
+    @Test func deployedVersionSurvivesPruningAfterLeavingTheList() async throws {
+        let f = try SkillFixture(); defer { f.cleanup() }
+        var skill = try #require(try await f.library.create(name: "keeper", description: "Version 0").skills.first)
+        let deployed = skill.revision
+        _ = try await f.library.apply(f.library.plan(skill.id, desired: ["pi": .symlink], targets: f.targets))
+        for index in 1...12 { skill = try await publish(f.library, skill, index) }
+        #expect(!skill.revisions.contains { $0.id == deployed })
+        #expect(try revisionDirectories(f, skill.id).contains(deployed))
+        #expect(try await f.library.load().deployments.contains { $0.revision == deployed })
+    }
+
+    @Test func loadingAnOversizedLibraryPrunesOnceWithoutRewriting() async throws {
+        let f = try SkillFixture(); defer { f.cleanup() }
+        var skill = try #require(try await f.library.create(name: "keeper", description: "Version 0").skills.first)
+        for index in 1...9 { skill = try await publish(f.library, skill, index) }
+        let manifest = f.root.appendingPathComponent("library/skills.json")
+        var root = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [String: Any])
+        var skills = try #require(root["skills"] as? [[String: Any]])
+        var revisions = try #require(skills[0]["revisions"] as? [[String: Any]])
+        for index in 1...2 {
+            var extra = revisions[0]
+            extra["id"] = String(format: "%064x", index)
+            extra["date"] = 1.0
+            revisions.insert(extra, at: 0)
+        }
+        skills[0]["revisions"] = revisions
+        root["skills"] = skills
+        try JSONSerialization.data(withJSONObject: root).write(to: manifest)
+
+        let reopened = SkillLibrary(root: f.root.appendingPathComponent("library"))
+        #expect(try await reopened.load().skills.first?.revisions.count == 10)
+        let trimmed = try Data(contentsOf: manifest)
+        _ = try await reopened.load()
+        #expect(try Data(contentsOf: manifest) == trimmed)
+    }
+
+    @Test func rollbackToARetainedVersionStillWorks() async throws {
+        let f = try SkillFixture(); defer { f.cleanup() }
+        var skill = try #require(try await f.library.create(name: "keeper", description: "Version 0").skills.first)
+        var versions = [skill.revision]
+        for index in 1...12 {
+            skill = try await publish(f.library, skill, index)
+            versions.append(skill.revision)
+        }
+        let retained = versions[3]
+        _ = try await f.library.restoreRevision(skill.id, expectedRevision: skill.revision, revision: retained)
+        #expect(try await f.library.content(skill.id).text.contains("Body 3."))
+        #expect(try await f.library.load().skills.first?.revision == retained)
+    }
+
     /// An adoption backup must survive log rotation. Otherwise a user's original folder would be
     /// deleted once 20 newer deployments pushed the adoption out of `history`.
     @Test func adoptedFolderSurvivesHistoryRotationAndStillComesBack() async throws {
