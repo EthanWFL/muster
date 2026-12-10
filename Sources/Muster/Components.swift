@@ -445,6 +445,23 @@ struct EmptyState: View {
     }
 }
 
+/// 空状态的 Agent 范围提示：装着 Agent 却没勾选时，页面空着的原因不在数据本身。
+struct AgentScopeHint: View {
+    let scopedOut: [AgentDescriptor]
+    let openSettings: () -> Void
+
+    var body: some View {
+        if !scopedOut.isEmpty {
+            VStack(spacing: T.s2) {
+                Text(L10n.t("%d installed Agents are outside Muster's scope.", scopedOut.count))
+                    .font(T.small).foregroundStyle(T.muted).multilineTextAlignment(.center)
+                Button(L10n.t("Choose Agents in Settings")) { openSettings() }
+                    .buttonStyle(PillButtonStyle(kind: .secondary))
+            }
+        }
+    }
+}
+
 // MARK: - 折叠行
 
 /// 卡片底部的「显示其余 N 条」：先给几条，剩下的折起来。

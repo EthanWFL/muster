@@ -5,7 +5,9 @@ struct SessionsView: View {
     @ObservedObject var model: PanelModel
     @ObservedObject var library: SessionLibraryModel
     var onOpenLibrary: (() -> Void)?
+    var onOpenSettings: (() -> Void)?
     @Environment(\.openSessionClient) private var openClient
+    @Environment(\.panelPresentation) private var presentation
     private enum Focus: Hashable { case search, list }
     @FocusState private var focus: Focus?
 
@@ -54,6 +56,11 @@ struct SessionsView: View {
                         if hasFilters {
                             Button(L10n.t("Reset filters")) { model.resetSessionFilters(); focus = .search }
                                 .buttonStyle(PillButtonStyle(kind: .secondary))
+                        } else {
+                            AgentScopeHint(scopedOut: model.agentSelection.scopedOut) {
+                                model.showSettings(.agents)
+                                if presentation == .popover { onOpenSettings?() }
+                            }
                         }
                     }
                     Spacer(minLength: 0)

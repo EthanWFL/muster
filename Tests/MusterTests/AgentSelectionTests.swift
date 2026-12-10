@@ -116,6 +116,24 @@ import MusterCore
         #expect(try await catalog.load().sessions.map(\.agent) == [.claude])
     }
 
+    @Test func scopedOutListsInstalledAgentsExcludedFromManagement() async {
+        let suite = "scoped-out-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SettingsStore(defaults: defaults)
+        let detector = SelectionDetector(["claude", "codex"])
+        let model = AgentSelectionModel(settings: store, detect: { detector.detect() })
+        model.refresh(); await model.refreshTask?.value
+        #expect(model.scopedOut.isEmpty) // 自动范围：装了就算管理
+        model.setManaged("codex", false)
+        #expect(model.scopedOut.map(\.id) == ["codex"])
+        model.selectNone()
+        #expect(model.scopedOut.map(\.id).sorted() == ["claude", "codex"])
+        detector.set(["claude"])
+        model.refresh(); await model.refreshTask?.value
+        #expect(model.scopedOut.map(\.id) == ["claude"]) // 没安装的不算被排除
+    }
+
     @Test func selectedButMissingAgentCanKeepHistoryWithoutBecomingAWriteTarget() async {
         let suite = "missing-agent-scope-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!

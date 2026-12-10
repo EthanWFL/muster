@@ -108,7 +108,7 @@ struct PanelView: View {
             switch tab {
             case .projects:
                 ProjectsView(model: model, projects: model.projects, library: model.library,
-                             onOpenWindow: onOpenWindow)
+                             onOpenWindow: onOpenWindow, onOpenSettings: onOpenSettings)
             case .agent:
                 AgentWorkspaceView(workspace: model.agentWorkspace, onOpenWindow: onOpenWindow)
             case .sessions:
@@ -116,7 +116,8 @@ struct PanelView: View {
                     SessionLibraryView(model: model, library: model.library)
                         .modifier(SessionClientActions(model: model))
                 } else {
-                    SessionsView(model: model, library: model.library, onOpenLibrary: onOpenWindow)
+                    SessionsView(model: model, library: model.library, onOpenLibrary: onOpenWindow,
+                                 onOpenSettings: onOpenSettings)
                         .modifier(SessionClientActions(model: model))
                 }
             case .environment:
