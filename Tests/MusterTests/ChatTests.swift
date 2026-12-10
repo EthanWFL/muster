@@ -151,6 +151,7 @@ import Testing
         let cancelled = ChatModel { _, _, _, _, _, delta in
             await delta("Partial")
             startSignal.yield(())
+            // Park the stream until stop() cancels it; this is not a timing assertion.
             try await Task.sleep(for: .seconds(60))
             return Client.Response(output: [], calls: [], text: "Too late")
         }

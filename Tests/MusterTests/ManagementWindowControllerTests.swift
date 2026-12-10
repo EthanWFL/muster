@@ -13,16 +13,19 @@ import MusterCore
             fixture.controller.open()
             let view = try #require(fixture.controller.window?.titlebarAccessoryViewControllers.first?.view)
             var samples = Set<Data>()
-            for _ in 0..<14 {
-                try await Task.sleep(for: .milliseconds(40))
+            try await waitUntil("the titlebar mark animates",
+                                timeout: .milliseconds(700),
+                                interval: .milliseconds(40),
+                                observing: { "distinct samples: \(samples.count)" }) {
                 view.layoutSubtreeIfNeeded()
                 let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
                 view.cacheDisplay(in: view.bounds, to: rep)
                 samples.insert(try #require(rep.representation(using: .png, properties: [:])))
+                return samples.count >= 3
             }
             #expect(samples.count >= 3)
             fixture.controller.close()
-            try await Task.sleep(for: .milliseconds(100))
+            try await waitUntil("the management window closes") { fixture.controller.window?.isVisible == false }
         }
     }
 
@@ -42,7 +45,9 @@ import MusterCore
             window.performClose(nil)
             #expect(window.contentViewController == nil)
             controller.open()
-            try await Task.sleep(for: .milliseconds(150))
+            try await waitUntil("the reopened window keeps the saved frame", observing: { "frame: \(window.frame)" }) {
+                controller.window === window && window.frame == userFrame
+            }
             #expect(controller.window === window)
             #expect(window.frame == userFrame)
             #expect(window.minSize.width == 880)
@@ -50,7 +55,9 @@ import MusterCore
         }
 
         controller.openSettings(.interface)
-        try await Task.sleep(for: .milliseconds(150))
+        try await waitUntil("opening settings keeps the saved frame", observing: { "frame: \(window.frame)" }) {
+            window.frame == userFrame
+        }
         #expect(window.frame == userFrame)
         #expect(window.minSize.width == 880 && (560..<600).contains(window.minSize.height))
     }
@@ -66,7 +73,9 @@ import MusterCore
         // Simulate the invalid frame left by a previous app version.
         window.setFrame(NSRect(x: 300, y: 500, width: 420, height: 92), display: false)
         controller.open()
-        try await Task.sleep(for: .milliseconds(150))
+        try await waitUntil("the collapsed window is repaired", observing: { "frame: \(window.frame)" }) {
+            window.frame.width >= 880 && window.frame.height >= 560
+        }
         #expect(window.frame.width >= 880 && window.frame.height >= 560)
         #expect(window.minSize.width == 880 && (560..<600).contains(window.minSize.height))
     }
@@ -78,14 +87,18 @@ import MusterCore
         let window = try #require(fixture.controller.window)
         window.setFrameAutosaveName("")
         #expect(window.frame.size == NSSize(width: 1000, height: 680))
-        try await Task.sleep(for: .milliseconds(150))
+        try await waitUntil("the window advertises its minimum size", observing: { "minSize: \(window.minSize)" }) {
+            window.minSize.width == 880 && window.minSize.height >= 560
+        }
         var compact = window.frame
         // Native toolbar/safe-area insets may add a few points to the effective minimum.
         compact.size = window.minSize
         window.setFrame(compact, display: false)
         window.performClose(nil)
         fixture.controller.open()
-        try await Task.sleep(for: .milliseconds(150))
+        try await waitUntil("the compact frame survives reopening", observing: { "frame: \(window.frame)" }) {
+            window.frame == compact
+        }
         #expect(window.frame == compact)
     }
 
@@ -105,7 +118,12 @@ import MusterCore
             fixture.model.showsSettings = false
             fixture.model.tab = tab
             if let section { fixture.model.agentWorkspace.selectSection(section) }
-            try await Task.sleep(for: .milliseconds(150))
+            try await waitUntil("the \(tab) page lays out below the titlebar",
+                                observing: { "host frame: \(String(describing: window.contentViewController?.view.frame))" }) {
+                guard let host = window.contentViewController?.view else { return false }
+                host.layoutSubtreeIfNeeded()
+                return host.bounds.height > 0 && host.convert(host.bounds, to: nil).maxY <= window.contentLayoutRect.maxY + 1
+            }
             let host = try #require(window.contentViewController?.view)
             host.layoutSubtreeIfNeeded()
             let frame = host.convert(host.bounds, to: nil)
@@ -129,7 +147,12 @@ import MusterCore
             }
         }
         fixture.controller.openSettings(.general)
-        try await Task.sleep(for: .milliseconds(150))
+        try await waitUntil("the settings page lays out below the titlebar",
+                            observing: { "host frame: \(String(describing: window.contentViewController?.view.frame))" }) {
+            guard let host = window.contentViewController?.view else { return false }
+            host.layoutSubtreeIfNeeded()
+            return host.bounds.height > 0 && host.convert(host.bounds, to: nil).maxY <= window.contentLayoutRect.maxY + 1
+        }
         let host = try #require(window.contentViewController?.view)
         #expect(host.convert(host.bounds, to: nil).maxY <= window.contentLayoutRect.maxY + 1)
     }
@@ -143,14 +166,21 @@ import MusterCore
         var frame = window.frame
         frame.size = window.minSize
         window.setFrame(frame, display: false)
-        try await Task.sleep(for: .milliseconds(150))
+        try await waitUntil("the window adopts its minimum size", observing: { "frame: \(window.frame)" }) {
+            window.frame == frame
+        }
 
         let destinations: [PanelModel.Destination] = [
             .workspace(.agent), .workspace(.sessions), .wheel, .settings
         ]
         for destination in destinations {
             fixture.model.select(destination)
-            try await Task.sleep(for: .milliseconds(150))
+            try await waitUntil("\(destination) shows a single sidebar list",
+                                observing: { "host: \(String(describing: window.contentViewController?.view.frame))" }) {
+                guard let host = window.contentViewController?.view else { return false }
+                host.layoutSubtreeIfNeeded()
+                return scrollViews(in: host).filter { host.convert($0.bounds, from: $0).maxX < host.bounds.midX }.count == 1
+            }
             #expect(fixture.model.destination == destination)
             let host = try #require(window.contentViewController?.view)
             host.layoutSubtreeIfNeeded()
@@ -182,7 +212,10 @@ import MusterCore
             restored.close()
         }
         restored.open()
-        try await Task.sleep(for: .milliseconds(150))
+        try await waitUntil("the restored window uses the saved frame",
+                            observing: { "frame: \(String(describing: restored.window?.frame))" }) {
+            restored.window?.frame == savedFrame
+        }
         #expect(restored.window?.frame == savedFrame)
     }
 }

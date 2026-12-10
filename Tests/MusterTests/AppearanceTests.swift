@@ -36,27 +36,41 @@ import Testing
             guard let png = rep.representation(using: .png, properties: [:]) else { throw CocoaError(.coderInvalidValue) }
             return png
         }
+        // Drawing before the hosting view finishes its first display pass freezes SwiftUI's
+        // update scheduling on CI. There is no state to poll for a mounted view, so this one
+        // stays a real wait.
         try await Task.sleep(for: .milliseconds(100))
         let settled = try pixels()
         for _ in 0..<2 {
             surface.isVisible = true
             var animatedFrames = Set<Data>()
-            let deadline = ContinuousClock.now + .milliseconds(850)
             // The short poses last 55 ms. Sample more often so CI does not skip them.
-            while animatedFrames.count < 2 && ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(20))
+            try await waitUntil("the brand mark animates through distinct poses",
+                                timeout: .milliseconds(850),
+                                interval: .milliseconds(20),
+                                observing: { "distinct frames: \(animatedFrames.count)" }) {
                 let frame = try pixels()
                 if frame != settled { animatedFrames.insert(frame) }
+                return animatedFrames.count >= 2
             }
             #expect(animatedFrames.count >= 2)
-            try await Task.sleep(until: deadline + .milliseconds(200), clock: .continuous)
+            try await waitUntil("the brand mark returns to its resting frame",
+                                observing: { "matches resting frame: \((try? pixels()) == settled)" }) {
+                try pixels() == settled
+            }
             #expect(try pixels() == settled)
             surface.isVisible = false
-            try await Task.sleep(for: .milliseconds(80))
+            try await waitUntil("the brand mark returns to rest after closing",
+                                observing: { "matches resting frame: \((try? pixels()) == settled)" }) {
+                try pixels() == settled
+            }
         }
         SettingsStore.shared.reduceMotion = .on
         surface.isVisible = true
-        try await Task.sleep(for: .milliseconds(180))
+        try await waitUntil("reduce motion keeps the resting frame",
+                            observing: { "matches resting frame: \((try? pixels()) == settled)" }) {
+            try pixels() == settled
+        }
         #expect(try pixels() == settled)
     }
 
@@ -128,10 +142,14 @@ import Testing
         #expect(!Theme.shared.isDark)
 
         app.appearance = NSAppearance(named: .darkAqua)
-        try await Task.sleep(for: .milliseconds(100))
+        try await waitUntil("the dark appearance applies", observing: { "isDark: \(Theme.shared.isDark)" }) {
+            Theme.shared.isDark
+        }
         #expect(Theme.shared.isDark)
         app.appearance = NSAppearance(named: .aqua)
-        try await Task.sleep(for: .milliseconds(100))
+        try await waitUntil("the light appearance applies", observing: { "isDark: \(Theme.shared.isDark)" }) {
+            !Theme.shared.isDark
+        }
         #expect(!Theme.shared.isDark)
     }
 
