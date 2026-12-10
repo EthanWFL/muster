@@ -323,6 +323,7 @@
 // Local session library
 "Imported available history. Conversation text was not stored." = "Imported available history. Conversation text was not stored.";
 "Imported the last %d days. Conversation text was not stored." = "Imported the last %d days. Conversation text was not stored.";
+"Cleaned up %d unannotated old session records." = "Cleaned up %d unannotated old session records.";
 "Session details saved in Muster." = "Session details saved in Muster.";
 "Last organization change undone." = "Last organization change undone.";
 "Choose folder" = "Choose folder";

@@ -324,6 +324,7 @@
 // Local session library
 "Imported available history. Conversation text was not stored." = "已导入可用历史记录，未保存对话正文。";
 "Imported the last %d days. Conversation text was not stored." = "已导入最近 %d 天的记录，未保存对话正文。";
+"Cleaned up %d unannotated old session records." = "已清理 %d 条未标注的旧记录。";
 "Session details saved in Muster." = "会话详情已保存到 Muster。";
 "Last organization change undone." = "已撤销上一次整理操作。";
 "Choose folder" = "选择文件夹";
