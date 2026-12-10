@@ -106,7 +106,7 @@ public final class CleanupExecutor: @unchecked Sendable {
 
     /// 只有此前由本执行器发过 SIGTERM、已过 10 秒且进程仍是同一个时才会发 SIGKILL。
     /// `userConfirmed` 必须是用户针对 SIGKILL 的单独点击，不能复用 SIGTERM 的确认。
-    public func forceKill(_ target: ProcessTarget, userConfirmed: Bool) -> CleanupOutcome {
+    public func forceKill(_ target: ProcessTarget, userConfirmed: Bool, sessions: [Session] = []) -> CleanupOutcome {
         let identity = target.identity
         let label = "SIGKILL pid=\(identity.pid)"
         if let refusal = basicRefusal(identity) { return refuse(label, refusal) }
@@ -119,9 +119,9 @@ public final class CleanupExecutor: @unchecked Sendable {
         guard clock.now().timeIntervalSince(sentAt) >= Self.killGracePeriod else {
             return refuse(label, .gracePeriodNotElapsed)
         }
-        guard let live = table.record(for: identity.pid) else { return refuse(label, .processGone) }
-        guard startTimesMatch(live.startTime, identity.startTime, tolerance: heuristic.weights.startTimeTolerance) else {
-            return refuse(label, .identityChanged)
+        // 和 SIGTERM 走同一套复核；SIGKILL 的单独确认允许进程已离开 session 进程树。
+        if let refusal = revalidate(target, sessions: sessions, confirmed: userConfirmed) {
+            return refuse(label, refusal)
         }
         return send(.kill, to: identity, label: label)
     }
@@ -134,34 +134,10 @@ public final class CleanupExecutor: @unchecked Sendable {
         let identity = target.identity
         let label = "SIGTERM pid=\(identity.pid) (\(target.name ?? "?"))"
 
-        // 1. pid > 1、不是自身
-        if let refusal = basicRefusal(identity) { return refuse(label, refusal) }
-
-        // 2. 仍是规划时的同一个进程
-        guard let live = table.record(for: identity.pid) else { return refuse(label, .processGone) }
-        guard startTimesMatch(live.startTime, identity.startTime, tolerance: heuristic.weights.startTimeTolerance) else {
-            return refuse(label, .identityChanged)
+        // 1. pid > 1、不是自身；2. 仍是规划时的同一个进程；3. 在 session 进程树内或已确认；4. 置信度足够或已确认
+        if let refusal = revalidate(target, sessions: sessions, confirmed: confirmed) {
+            return refuse(label, refusal)
         }
-
-        // 3. 在 session 进程树内，或已二次确认。进程树用实时进程表重新计算
-        let session = sessions.first { $0.id == target.sessionID }
-        var inTree = false
-        if let session {
-            inTree = liveSnapshot().isInTree(of: session, pid: identity.pid)
-        }
-        if !inTree && !confirmed { return refuse(label, .notInSessionTree) }
-
-        // 4. 置信度：规划时或此刻任一偏低都视为不确定，需要二次确认
-        var uncertain = target.score.isUncertain
-        if let session {
-            let evidence: TreeEvidence = inTree ? .currentTree : (target.kind == .orphan ? .formerTree : .none)
-            let liveScore = heuristic.score(
-                process: live, commandLine: target.commandLine, session: session, tree: evidence)
-            uncertain = uncertain || liveScore.isUncertain
-        } else {
-            uncertain = true
-        }
-        if uncertain && !confirmed { return refuse(label, .uncertainOwnership) }
 
         // 5. 展示的命令必须就是 SIGTERM + 这个 pid；不一致说明计划对象被篡改
         guard command.argv == ["kill", CleanupSignal.term.flag, String(identity.pid)] else {
@@ -175,6 +151,41 @@ public final class CleanupExecutor: @unchecked Sendable {
             lock.unlock()
         }
         return outcome
+    }
+
+    /// 发信号前对实时进程的复核：身份、session 进程树、归属置信度。SIGTERM / SIGKILL 共用。
+    /// `confirmed` 表示用户已针对这一次动作显式确认。
+    private func revalidate(_ target: ProcessTarget, sessions: [Session], confirmed: Bool) -> CleanupRefusal? {
+        let identity = target.identity
+        // 1. pid > 1、不是自身
+        if let refusal = basicRefusal(identity) { return refusal }
+
+        // 2. 仍是规划时的同一个进程
+        guard let live = table.record(for: identity.pid) else { return .processGone }
+        guard startTimesMatch(live.startTime, identity.startTime, tolerance: heuristic.weights.startTimeTolerance) else {
+            return .identityChanged
+        }
+
+        // 3. 在 session 进程树内，或已二次确认。进程树用实时进程表重新计算
+        let session = sessions.first { $0.id == target.sessionID }
+        var inTree = false
+        if let session {
+            inTree = liveSnapshot().isInTree(of: session, pid: identity.pid)
+        }
+        if !inTree && !confirmed { return .notInSessionTree }
+
+        // 4. 置信度：规划时或此刻任一偏低都视为不确定，需要二次确认
+        var uncertain = target.score.isUncertain
+        if let session {
+            let evidence: TreeEvidence = inTree ? .currentTree : (target.kind == .orphan ? .formerTree : .none)
+            let liveScore = heuristic.score(
+                process: live, commandLine: target.commandLine, session: session, tree: evidence)
+            uncertain = uncertain || liveScore.isUncertain
+        } else {
+            uncertain = true
+        }
+        if uncertain && !confirmed { return .uncertainOwnership }
+        return nil
     }
 
     /// pid <= 1、本 app 自身。每次发信号前都要过。
