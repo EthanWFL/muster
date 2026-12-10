@@ -817,3 +817,8 @@
 "Copied" = "Copied";
 "Copy path" = "Copy path";
 "Copy link" = "Copy link";
+
+"Refresh" = "Refresh";
+", " = ", ";
+"Confirm force quit" = "Confirm force quit";
+"Choose Agents in Settings" = "Choose Agents in Settings";

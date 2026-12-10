@@ -99,7 +99,6 @@
 "Ports, orphaned processes and stale worktrees left by agent sessions; tick and clean up." = "agent 会话留下的端口、孤儿进程和失效 worktree，勾选后一键清理。";
 "Listening ports, orphaned processes and stale worktrees from agent sessions show up here" = "代理会话产生的监听端口、孤立进程和过期工作树会显示在这里";
 "%ds" = "%d 秒";
-"已忽略 %d 条 · 恢复";
 "Restore" = "恢复";
 "Startup" = "启动";
 "Appearance" = "外观";
@@ -818,3 +817,8 @@
 "Copied" = "已复制";
 "Copy path" = "复制路径";
 "Copy link" = "复制链接";
+
+"Refresh" = "刷新";
+", " = "、";
+"Confirm force quit" = "确认强制结束";
+"Choose Agents in Settings" = "在设置中选择 Agent";

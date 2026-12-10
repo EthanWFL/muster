@@ -251,7 +251,10 @@ extension WheelConfigurationTests {
         wheel.hoverModule(.websites)
         #expect(wheel.candidate == .websites)
         wheel.track(false)
-        try await Task.sleep(for: .milliseconds(420))
+        try await waitUntil("the hover dwell settles on the tracked module",
+                            observing: { "activeModule: \(String(describing: wheel.activeModule))" }) {
+            wheel.activeModule == .projects
+        }
         #expect(wheel.activeModule == .projects)
         wheel.activateModule(.websites)
         #expect(wheel.activeModule == .websites)
