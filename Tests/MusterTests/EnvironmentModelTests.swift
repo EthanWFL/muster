@@ -117,6 +117,37 @@ private final class EnvironmentFixture: ProcessTable, CommandRunner, Clock, Proc
         #expect(!detector.needsSampling(sessions: []))
     }
 
+    @Test func forceKillAfterGraceAddsASeparateResultToTheReport() async throws {
+        let fixture = EnvironmentFixture()
+        fixture.set(100, parent: 50)
+        fixture.set(200, parent: 100)
+        let executor = CleanupExecutor(table: fixture, runner: fixture, signaller: fixture, clock: fixture, log: fixture)
+        let model = EnvironmentModel(runner: fixture, table: fixture, clock: fixture, executor: executor)
+        defer { model.stop() }
+        model.sessionsProvider = { [fixture.session] }
+        model.scan()
+        await model.scanTask?.value
+        model.execute()
+        await model.executionTask?.value
+        #expect(model.report?.entries.map(\.outcome) == [.termSent])
+
+        fixture.advance(10)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while model.forceKillReady.isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let target = try #require(model.report?.awaitingExit.first)
+        #expect(model.forceKillReady.contains(target.identity))
+        model.forceKill(target)
+        #expect(model.report?.entries.count == 1) // 没有二次确认，不执行
+        model.toggleForceKillConfirmation(target.identity)
+        model.forceKill(target)
+        await model.executionTask?.value
+        #expect(model.report?.entries.count == 2)
+        #expect(model.report?.entries.map(\.outcome) == [.termSent, .killSent])
+        #expect(fixture.signals == [.term, .kill])
+    }
+
     @Test func reportWaitsForActualExitAndCannotBeDiscardedEarly() async throws {
         let fixture = EnvironmentFixture()
         fixture.set(100, parent: 50)

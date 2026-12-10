@@ -19,6 +19,8 @@ final class EnvironmentModel: ObservableObject {
     @Published private(set) var report: CleanupReport?
     @Published private(set) var isScanning = false
     @Published private(set) var forceKillReady: Set<ProcessIdentity> = []
+    /// 与 `confirmed` 同一套交互：先选中待强制结束的目标，再单独确认。
+    @Published private(set) var forceKillConfirming: Set<ProcessIdentity> = []
     private(set) var scanTask: Task<Void, Never>?
     private(set) var reconcileTask: Task<Void, Never>?
     private(set) var executionTask: Task<Void, Never>?
@@ -206,6 +208,7 @@ final class EnvironmentModel: ObservableObject {
                 guard !Task.isCancelled else { return }
                 self?.report = updated
                 self?.forceKillReady = ready
+                self?.forceKillConfirming.formIntersection(Set(updated.awaitingExit.map(\.identity)))
                 if updated.awaitingExit.isEmpty {
                     self?.scan()
                     return
@@ -215,32 +218,49 @@ final class EnvironmentModel: ObservableObject {
         }
     }
 
+    func dismissReport() {
+        guard report?.awaitingExit.isEmpty != false else { return }
+        report = nil
+        forceKillReady = []
+        forceKillConfirming = []
+    }
+
+    // MARK: - 强制结束
+
+    func toggleForceKillConfirmation(_ identity: ProcessIdentity) {
+        if forceKillConfirming.contains(identity) { forceKillConfirming.remove(identity) }
+        else { forceKillConfirming.insert(identity) }
+    }
+
     /// Called only after the UI's separate force-quit confirmation.
     func forceKill(_ target: ProcessTarget) {
         guard !isBusy, forceKillReady.contains(target.identity),
+              forceKillConfirming.contains(target.identity),
               report?.awaitingExit.contains(where: { $0.identity == target.identity }) == true else { return }
         isBusy = true
         reconcileTask?.cancel()
         forceKillReady.remove(target.identity)
+        forceKillConfirming.remove(target.identity)
         let executor = executor
+        let sessions = sessionsProvider()
         executionTask = Task { [weak self] in
             let outcome = await Task.detached(priority: .userInitiated) {
-                executor.forceKill(target, userConfirmed: true)
+                executor.forceKill(target, userConfirmed: true, sessions: sessions)
             }.value
             guard let self else { return }
-            let id = CleanupItem(action: .terminate(target), title: "").id
-            if let index = report?.entries.firstIndex(where: { $0.itemID == id }), let old = report?.entries[index] {
-                report?.entries[index] = CleanupEntry(itemID: old.itemID, title: old.title,
-                    commandText: "kill -KILL \(target.identity.pid)", outcome: outcome == .done ? .killSent : outcome)
+            let sigtermID = CleanupItem(action: .terminate(target), title: "").id
+            let title = report?.entries.first { $0.itemID == sigtermID }?.title ?? target.name ?? ""
+            // 保留 SIGTERM 那条结果，强制结束单独追加一条。
+            if report?.entries.contains(where: { $0.itemID == Self.forceKillEntryID(sigtermID) }) != true {
+                report?.entries.append(CleanupEntry(
+                    itemID: Self.forceKillEntryID(sigtermID), title: title,
+                    commandText: "kill -KILL \(target.identity.pid)",
+                    outcome: outcome == .done ? .killSent : outcome))
             }
             isBusy = false
             startReconciliation()
         }
     }
 
-    func dismissReport() {
-        guard report?.awaitingExit.isEmpty != false else { return }
-        report = nil
-        forceKillReady = []
-    }
+    private static func forceKillEntryID(_ sigtermID: String) -> String { sigtermID + ":KILL" }
 }

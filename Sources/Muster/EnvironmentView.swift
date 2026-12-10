@@ -30,8 +30,7 @@ struct EnvironmentView: View {
                     .padding(.top, 2)
             }
             if let report = env.report {
-                ReportCard(report: report, ready: env.forceKillReady, busy: env.isBusy,
-                           forceKill: env.forceKill, dismiss: env.dismissReport)
+                ReportCard(env: env, report: report)
                     .padding(.bottom, 4)
             }
             if env.items.isEmpty {
@@ -170,19 +169,15 @@ private struct PlanBox: View {
 }
 
 private struct ReportCard: View {
+    @ObservedObject var env: EnvironmentModel
     let report: CleanupReport
-    let ready: Set<ProcessIdentity>
-    let busy: Bool
-    let forceKill: (ProcessTarget) -> Void
-    let dismiss: () -> Void
-    @State private var confirmingForceKill: ProcessTarget?
 
     var body: some View {
         VStack(alignment: .leading, spacing: T.s2) {
             HStack {
                 Text(L10n.t("Cleanup result")).font(T.seg.weight(.semibold)).foregroundStyle(T.fg)
                 Spacer()
-                IconButton(symbol: "xmark", label: L10n.t("Dismiss"), action: dismiss)
+                IconButton(symbol: "xmark", label: L10n.t("Dismiss"), action: env.dismissReport)
                     .disabled(!report.awaitingExit.isEmpty)
             }
             ForEach(Array(report.entries.enumerated()), id: \.offset) { _, entry in
@@ -202,10 +197,21 @@ private struct ReportCard: View {
                     Text(L10n.t("Waiting for pid %d to exit", Int(target.identity.pid)))
                         .font(T.small).foregroundStyle(T.muted)
                     Spacer()
-                    if ready.contains(target.identity) {
-                        Button(L10n.t("Force quit…")) { confirmingForceKill = target }
+                    if env.forceKillReady.contains(target.identity) {
+                        if env.forceKillConfirming.contains(target.identity) {
+                            Button(L10n.t("Confirm force quit")) { env.forceKill(target) }
+                                .buttonStyle(PillButtonStyle(kind: .danger))
+                                .disabled(env.isBusy)
+                            Button(L10n.t("Cancel")) { env.toggleForceKillConfirmation(target.identity) }
+                                .buttonStyle(PillButtonStyle(kind: .quiet))
+                                .disabled(env.isBusy)
+                        } else {
+                            Button(L10n.t("Force quit…")) {
+                                env.toggleForceKillConfirmation(target.identity)
+                            }
                             .buttonStyle(PillButtonStyle(kind: .danger))
-                            .disabled(busy)
+                            .disabled(env.isBusy)
+                        }
                     }
                 }
             }
@@ -216,15 +222,6 @@ private struct ReportCard: View {
         .overlay(RoundedRectangle(cornerRadius: T.r, style: .continuous)
             .strokeBorder(T.line, lineWidth: 0.5))
         .padding(.horizontal, T.s1)
-        .alert(L10n.t("Force quit this process?"), isPresented: Binding(
-            get: { confirmingForceKill != nil },
-            set: { if !$0 { confirmingForceKill = nil } }
-        ), presenting: confirmingForceKill) { target in
-            Button(L10n.t("Force quit"), role: .destructive) { forceKill(target) }
-            Button(L10n.t("Cancel"), role: .cancel) {}
-        } message: { target in
-            Text(L10n.t("pid %d has not exited. SIGKILL may discard unsaved work.", Int(target.identity.pid)))
-        }
     }
 
     private var summary: String? {
