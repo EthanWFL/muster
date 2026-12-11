@@ -223,6 +223,21 @@ extension WheelConfigurationTests {
         #expect(slot(1, d / 2) == 3)
     }
 
+    @Test func hoverHighlightsBeforeOpeningAndClearsOnExit() async throws {
+        let model = PanelModel()
+        let wheel = model.projects.wheel
+        wheel.toggle()
+        defer { if wheel.isVisible { wheel.toggle() } }
+        wheel.enteredHub()
+        let mouse = NSEvent.mouseLocation
+        let point = CGPoint(x: mouse.x + 10, y: mouse.y)
+        wheel.hoverModule(.projects, at: point)
+        #expect(wheel.hoveredModule == .projects && wheel.activeModule == nil)
+        wheel.hoverModule(nil)
+        try await Task.sleep(for: .milliseconds(180))
+        #expect(wheel.hoveredModule == nil && wheel.activeModule == nil)
+    }
+
     @Test func pointerTrajectoryFollowsListAfterScreenEdgePlacement() {
         let list = CGRect(x: 20, y: 30, width: 100, height: 160)
         for start in [CGPoint(x: 0, y: 10), CGPoint(x: 150, y: 10),
@@ -249,7 +264,7 @@ extension WheelConfigurationTests {
         wheel.toggleExpanded()
         wheel.activateModule(.projects)
         wheel.hoverModule(.websites)
-        #expect(wheel.candidate == .websites)
+        #expect(wheel.hoveredModule == .websites)
         wheel.track(false)
         try await waitUntil("the hover dwell settles on the tracked module",
                             observing: { "activeModule: \(String(describing: wheel.activeModule))" }) {

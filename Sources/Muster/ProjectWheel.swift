@@ -50,7 +50,9 @@ final class ProjectWheelController: NSObject, ObservableObject {
     private var noticeTask: Task<Void, Never>?
     private var allEntries: [WheelProject] = []
     private var selectionTask: Task<Void, Never>?
-    @Published private(set) var candidate: WheelModule?
+    @Published private(set) var hoveredModule: WheelModule?
+    private var hoverBegan = ContinuousClock.now
+    private var protectingFlyout = false
     private var preferenceObservation: AnyCancellable?
     private var orderObservation: AnyCancellable?
     private let defaults: UserDefaults
@@ -324,24 +326,28 @@ final class ProjectWheelController: NSObject, ObservableObject {
         return false
     }
 
-    func hoverModule(_ module: WheelModule?) {
+    func hoverModule(_ module: WheelModule?, at mouse: CGPoint = NSEvent.mouseLocation) {
         if !pinned, module != nil, let previous = hoverBeforeResize {
-            let mouse = NSEvent.mouseLocation
             guard hypot(mouse.x - previous.x, mouse.y - previous.y) > 3 else { return }
             hoverBeforeResize = nil
         }
-        let mouse = NSEvent.mouseLocation
         let approaching = flyout.flatMap { popup in lastModulePoint.map {
             Self.headsTowardFlyout(from: $0, to: mouse, frame: popup.frame)
         } } ?? false
         if module != nil { lastModulePoint = mouse }
-        // Renew the dwell while moving down the corridor. Resting on another icon still selects it.
-        guard candidate != module || (approaching && module != activeModule) else { return }
+        if hoveredModule != module {
+            hoveredModule = module
+            hoverBegan = .now
+        } else if !approaching || protectingFlyout || module == activeModule {
+            return
+        }
         selectionTask?.cancel()
-        candidate = module
+        protectingFlyout = approaching
         guard !pinned, let module, module != .chat, module != activeModule else { return }
+        // Aim protection can extend the original dwell once, measured from sector entry.
+        let deadline = hoverBegan.advanced(by: .milliseconds(approaching ? 350 : 150))
         selectionTask = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(approaching ? 350 : 150)) } catch { return }
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
             guard self?.flyout?.frame.contains(NSEvent.mouseLocation) != true else { return }
             self?.activateModule(module)
         }
@@ -350,12 +356,13 @@ final class ProjectWheelController: NSObject, ObservableObject {
     func activateModule(_ module: WheelModule) {
         guard expanded, preferences.modules.contains(module), activeModule != module else { return }
         selectionTask?.cancel()
-        candidate = nil
         if module == .chat {
             openPage(.chat)
             return
         }
         closeFlyout()
+        lastModulePoint = NSEvent.mouseLocation
+        if hoveredModule != module { hoveredModule = module }
         activeModule = module
         let popup = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         popup.isReleasedWhenClosed = false
@@ -530,9 +537,8 @@ private struct WheelModuleRing: View {
             Circle().fill(T.card)
             ForEach(modules) { module in
                     let sector = module.sector
-                    let selected = wheel.activeModule == module
-                    let highlighted = (selected && !wheel.pointerInFlyout) || (wheel.candidate == module && (wheel.pinned || module == .chat))
-                    sector.fill(highlighted ? T.accentSoft : T.card)
+                    let selected = (wheel.hoveredModule ?? wheel.activeModule) == module
+                    sector.fill(selected && !wheel.pointerInFlyout ? T.accentSoft : T.card)
                         .contentShape(sector)
                         .help(module.title)
                         .pointerCursor()
