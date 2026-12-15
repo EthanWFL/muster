@@ -6,6 +6,8 @@ struct WheelFlyout: View {
     @ObservedObject var preferences: WheelPreferences
     let module: WheelModule
     @State private var hovered: Int?
+    @ObservedObject private var settings = SettingsStore.shared
+    private var rowHeight: CGFloat { settings.comfortableLayout ? 32 : 28 }
 
     private struct Row {
         let label: String
@@ -13,6 +15,7 @@ struct WheelFlyout: View {
         var symbol = "circle"
         var isLink = false
         var path: String?
+        var detail: String?
         var link: URL?
         var action: (() -> Void)? = nil
     }
@@ -23,20 +26,21 @@ struct WheelFlyout: View {
             guard !wheel.visibleEntries.isEmpty else {
                 return [Row(label: L10n.t("Choose quick projects"), symbol: "folder.badge.plus") { wheel.openPage(.wheel, section: .projects) }]
             }
-            return wheel.visibleEntries.map { entry in
-                Row(label: entry.name, help: entry.id, symbol: "folder", path: entry.id) { wheel.open(entry) }
+            let projects = Array(wheel.visibleEntries)
+            return projects.map { entry in
+                Row(label: entry.name, help: entry.id, symbol: "folder", path: entry.id,
+                    detail: Self.projectDetail(entry, among: projects)) { wheel.open(entry) }
             }
         case .websites where !preferences.websites.isEmpty:
             return preferences.websites.map { url in
-                Row(label: Self.clipPreview(url.absoluteString).label, help: url.absoluteString, symbol: "globe", isLink: true, link: url) {
+                Row(label: preferences.websiteLabel(url), help: url.absoluteString, symbol: "globe", isLink: true, link: url) {
                     wheel.openWebsite(url)
                 }
             }
-        case .clipboard where !preferences.clips.isEmpty:
-            return preferences.clips.map { text in
+        case .clipboard where !preferences.clipSnapshot.isEmpty:
+            return preferences.clipSnapshot.map { text in
                 let preview = Self.clipPreview(text)
-                return Row(label: preview.label, help: text, symbol: preview.isLink ? "link" : "doc.on.doc",
-                           isLink: preview.isLink) {
+                return Row(label: preview.label, symbol: preview.symbol, isLink: preview.isLink) {
                     wheel.restoreClip(text)
                 }
             }
@@ -51,40 +55,83 @@ struct WheelFlyout: View {
         }
     }
 
-    static func clipPreview(_ text: String) -> (label: String, isLink: Bool) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    static func projectDetail(_ entry: WheelProject, among projects: [WheelProject]) -> String? {
+        let matches = projects.filter { $0.name == entry.name && $0.id != entry.id }
+        guard !matches.isEmpty else { return nil }
+        let parent = (entry.id as NSString).deletingLastPathComponent
+        let others = matches.map { ($0.id as NSString).deletingLastPathComponent }
+        let parts = (parent as NSString).pathComponents
+        for count in parts.indices.map({ $0 + 1 }) where !others.contains(where: {
+            ($0 as NSString).pathComponents.suffix(count).elementsEqual(parts.suffix(count))
+        }) {
+            return NSString.path(withComponents: Array(parts.suffix(count)))
+        }
+        return entry.id
+    }
+
+    struct ClipPreview {
+        let label: String
+        let symbol: String
+        var isLink: Bool { symbol == "link" }
+    }
+
+    static func clipPreview(_ text: String) -> ClipPreview {
+        // Limit the amount of text parsed on the UI thread. Restoration uses the original string.
+        let sample = String(text.prefix(4097))
+        let trimmed = sample.trimmingCharacters(in: .whitespacesAndNewlines)
         let scheme = trimmed.prefix(while: { $0 != ":" }).lowercased()
         if ["http", "https"].contains(scheme), !trimmed.contains(where: \.isWhitespace),
            var url = URLComponents(string: trimmed), let host = url.host, !host.isEmpty {
             url.user = nil
             url.password = nil
             if let address = url.string, let scheme = address.range(of: "://") {
-                return (String(address[scheme.upperBound...]), true)
+                return ClipPreview(label: String(address[scheme.upperBound...]), symbol: "link")
             }
         }
-        let preview = text.prefix(180).split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        return (preview.isEmpty ? L10n.t("Whitespace") : preview, false)
+        let label = trimmed.prefix(180).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if trimmed.isEmpty { return ClipPreview(label: L10n.t("Whitespace"), symbol: "doc.on.doc") }
+        if sample.count <= 4096, trimmed.hasPrefix("{") || trimmed.hasPrefix("["),
+           (try? JSONSerialization.jsonObject(with: Data(trimmed.utf8))) != nil {
+            return ClipPreview(label: label, symbol: "curlybraces")
+        }
+        if trimmed.contains(where: \.isNewline) {
+            let first = String(trimmed.prefix(while: { !$0.isNewline }).prefix(180))
+            let code = ["{", "}", ";", "=>", "func ", "def ", "import ", "let ", "const ", "```", "#!/"].contains { trimmed.contains($0) }
+            if code { return ClipPreview(label: first, symbol: "chevron.left.forwardslash.chevron.right") }
+        } else if trimmed.hasPrefix("/") || trimmed.hasPrefix("~/") || trimmed.hasPrefix("./") || trimmed.hasPrefix("../") {
+            return ClipPreview(label: (trimmed as NSString).lastPathComponent, symbol: "folder")
+        } else if trimmed.allSatisfy(\.isNumber) {
+            return ClipPreview(label: trimmed, symbol: "number")
+        }
+        return ClipPreview(label: label, symbol: "doc.on.doc")
     }
 
-    var popupSize: CGSize {
-        let values = rows
+    var popupSize: CGSize { popupSize(for: rows) }
+
+    private func popupSize(for values: [Row]) -> CGSize {
         let font = NSFont.preferredFont(forTextStyle: .callout)
-        let width = values.map { ($0.label as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
-        let rowInsets: CGFloat = 43 // Panel padding (8), button padding (14), icon (14), spacing (7).
-        return CGSize(width: min(ceil(width) + rowInsets + 2, module == .websites ? 176 : 244),
-                      height: CGFloat(values.count * 28 + 8 + 23))
+        let caption = NSFont.preferredFont(forTextStyle: .caption1)
+        let width = values.map { row -> CGFloat in
+            let detail = row.detail.map { ($0 as NSString).size(withAttributes: [.font: caption]).width + 10 } ?? 0
+            let icon: CGFloat = row.path == nil && row.action != nil ? 22 : 0
+            return (row.label as NSString).size(withAttributes: [.font: font]).width + detail + icon
+        }.max() ?? 0
+        let titleWidth = (module.title as NSString).size(withAttributes: [.font: caption]).width + 22
+        return CGSize(width: min(ceil(max(width, titleWidth)) + 26, module == .websites ? 176 : 244),
+                      height: CGFloat(values.count) * rowHeight + 32)
     }
 
     var body: some View {
         let values = rows
-        let size = popupSize
+        let size = popupSize(for: values)
         VStack(alignment: .leading, spacing: 0) {
-            Text(module.title)
-                .font(T.section)
-                .foregroundStyle(T.muted)
-                .padding(.horizontal, 7)
-                .frame(height: 22, alignment: .leading)
-            Hairline()
+            HStack(spacing: 4) {
+                Image(systemName: module.symbol).accessibilityHidden(true)
+                Text(module.title)
+            }
+            .font(T.section).foregroundStyle(T.muted)
+            .padding(.horizontal, 8).frame(height: 23, alignment: .leading)
+            Hairline().frame(height: 1)
             ForEach(values.indices, id: \.self) { index in
                 if values[index].path != nil || values[index].link != nil {
                     rowButton(index, values[index])
@@ -93,10 +140,10 @@ struct WheelFlyout: View {
                                 Button(L10n.t("Reveal in Finder")) {
                                     NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
                                 }
-                                Button(L10n.t("Copy path")) { copy(path) }
+                                Button(L10n.t("Copy path")) { wheel.copy(path) }
                             }
                             if let link = values[index].link {
-                                Button(L10n.t("Copy link")) { copy(link.absoluteString) }
+                                Button(L10n.t("Copy link")) { wheel.copy(link.absoluteString) }
                             }
                         }
                 } else {
@@ -105,8 +152,8 @@ struct WheelFlyout: View {
             }
         }.padding(4).font(T.seg).foregroundStyle(T.fg)
         .frame(width: size.width, height: size.height)
-        .background(RoundedRectangle(cornerRadius: 7).fill(T.card))
-        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(T.line, lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(T.card))
+        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(T.line, lineWidth: 0.5))
         .fixedSize().onHover { inside in
             wheel.pointerInFlyout = inside
             wheel.track(inside)
@@ -117,34 +164,65 @@ struct WheelFlyout: View {
     @ViewBuilder private func rowButton(_ index: Int, _ row: Row) -> some View {
         if let action = row.action {
             Button(action: action) {
-                HStack(spacing: 7) {
-                    Image(systemName: row.symbol)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(hovered == index ? T.accent : T.muted)
-                        .frame(width: 14)
-                        .accessibilityHidden(true)
+                HStack(spacing: 8) {
+                    if row.path == nil {
+                        WheelRowIcon(symbol: row.symbol, website: row.link)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(hovered == index ? T.accent : T.muted)
+                            .frame(width: 14, height: 14)
+                            .accessibilityHidden(true)
+                    }
                     Text(verbatim: row.label)
                         .lineLimit(1)
                         .truncationMode(row.isLink ? .middle : .tail)
                         .foregroundStyle(hovered == index ? T.accent : T.fg)
+                    if let detail = row.detail {
+                        Text(verbatim: detail).font(T.micro).lineLimit(1).truncationMode(.middle)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                            .foregroundStyle(hovered == index ? T.accent : T.muted)
+                    }
                 }
-                .padding(.horizontal, 7)
+                .padding(.horizontal, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: 28)
+                .frame(height: rowHeight)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(WheelRowStyle(hovered: hovered == index))
             .help(row.help ?? row.label)
-            .background(RoundedRectangle(cornerRadius: 4).fill(hovered == index ? T.accentSoft : .clear))
             .onHover { inside in if inside { hovered = index } else if hovered == index { hovered = nil } }
         } else {
-            Text(verbatim: row.label).foregroundStyle(T.muted).padding(.horizontal, 7).frame(height: 28)
+            Text(verbatim: row.label).font(T.small).foregroundStyle(T.muted).padding(.horizontal, 8).frame(height: rowHeight)
         }
     }
+}
 
-    private func copy(_ text: String) {
-        let board = NSPasteboard.general
-        board.clearContents()
-        board.setString(text, forType: .string)
+private struct WheelRowStyle: ButtonStyle {
+    let hovered: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.background {
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(configuration.isPressed ? T.accent.opacity(0.2) : (hovered ? T.accentSoft : .clear))
+        }
+    }
+}
+
+private struct WheelRowIcon: View {
+    let symbol: String
+    let website: URL?
+    @State private var cached: NSImage?
+
+    var body: some View {
+        Group {
+            if let cached { Image(nsImage: cached).resizable().scaledToFit() }
+            else { Image(systemName: symbol) }
+        }.task(id: website) {
+            cached = nil
+            // Consult only this app's existing cache. Never contact a site on hover.
+            guard let website, let icon = URL(string: "/favicon.ico", relativeTo: website)?.absoluteURL,
+                  let response = URLCache.shared.cachedResponse(for: URLRequest(url: icon)),
+                  response.data.count <= 256 * 1024 else { return }
+            cached = NSImage(data: response.data)
+        }
     }
 }

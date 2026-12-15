@@ -814,6 +814,10 @@
 
 "Reset position" = "Reset position";
 "Click to pin or close · Esc to close · Drag to move." = "Click to pin or close · Esc to close · Drag to move.";
+"Name (optional)" = "Name (optional)";
+"Could not open the project folder." = "Could not open the project folder.";
+"Could not open the website." = "Could not open the website.";
+"Copy failed. Reopen the list and try again." = "Copy failed. Reopen the list and try again.";
 "Copied" = "Copied";
 "Copy path" = "Copy path";
 "Copy link" = "Copy link";

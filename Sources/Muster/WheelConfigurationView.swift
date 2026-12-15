@@ -55,18 +55,23 @@ enum WheelModule: String, CaseIterable, Identifiable {
     private var lastChange = 0
     @Published private(set) var modules: [WheelModule]
     @Published private(set) var websites: [URL]
+    @Published private(set) var websiteNames: [String: String]
     @Published private(set) var projectOrder: [String]
     @Published private(set) var projectOpener: String
     @Published private(set) var websiteOpener: String
     @Published private(set) var clips: [String] = []
     @Published private(set) var recording: Bool
+    private(set) var clipSnapshot: [String] = []
 
     init(defaults: UserDefaults, board: NSPasteboard = .general) {
         self.defaults = defaults
         self.board = board
         let saved = defaults.stringArray(forKey: "WheelModules")
         modules = WheelModule.allCases.filter { saved?.contains($0.rawValue) ?? true }
-        websites = Array((defaults.stringArray(forKey: "WheelWebsites") ?? []).compactMap(Self.webURL).prefix(6))
+        let sites = Array((defaults.stringArray(forKey: "WheelWebsites") ?? []).compactMap(Self.webURL).prefix(6))
+        websites = sites
+        let names = defaults.dictionary(forKey: "WheelWebsiteNames") as? [String: String] ?? [:]
+        websiteNames = names.filter { key, _ in sites.contains { $0.absoluteString == key } }
         projectOrder = defaults.stringArray(forKey: "WheelProjectOrder") ?? []
         projectOpener = defaults.string(forKey: "WheelProjectOpener") ?? ""
         websiteOpener = defaults.string(forKey: "WheelWebsiteOpener") ?? ""
@@ -91,14 +96,51 @@ enum WheelModule: String, CaseIterable, Identifiable {
         return url
     }
 
-    func addWebsite(_ text: String) -> Bool {
+    func addWebsite(_ text: String, name: String = "") -> Bool {
         guard websites.count < 6, let url = Self.webURL(text), !websites.contains(url) else { return false }
         websites.append(url)
         saveSites()
+        renameWebsite(url, to: name.trimmingCharacters(in: .whitespacesAndNewlines))
         return true
     }
 
+    func renameWebsite(_ url: URL, to name: String) {
+        guard websites.contains(url) else { return }
+        websiteNames[url.absoluteString] = name.isEmpty ? nil : String(name.prefix(80))
+        defaults.set(websiteNames, forKey: "WheelWebsiteNames")
+    }
+
+    func websiteLabel(_ url: URL) -> String {
+        if let name = websiteNames[url.absoluteString]?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return name
+        }
+        let host = url.host?.lowercased() ?? url.absoluteString
+        let peers = websites.filter { other in
+            other != url && other.host?.lowercased() == host &&
+                (websiteNames[other.absoluteString] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        guard !peers.isEmpty else { return host }
+        let address = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let path = address?.percentEncodedPath ?? url.path
+        if peers.contains(where: { $0.path == url.path }) {
+            let schemeDiffers = peers.contains { $0.scheme != url.scheme }
+            return schemeDiffers ? url.absoluteString : String(url.absoluteString.dropFirst((url.scheme?.count ?? 0) + 3))
+        }
+        return host + (url.port.map { ":\($0)" } ?? "") + path
+    }
+
+    func moveWebsite(_ source: URL, to target: URL) {
+        guard source != target, let from = websites.firstIndex(of: source),
+              let to = websites.firstIndex(of: target) else { return }
+        var ordered = websites
+        ordered.remove(at: from)
+        ordered.insert(source, at: to)
+        websites = ordered
+        saveSites()
+    }
+
     func removeWebsite(_ url: URL) {
+        renameWebsite(url, to: "")
         websites.removeAll { $0 == url }
         saveSites()
     }
@@ -168,23 +210,35 @@ enum WheelModule: String, CaseIterable, Identifiable {
         promote(text)
     }
 
+    // Keep the pointer's target stable while the live history continues to change.
+    func beginClipSelection() {
+        sample()
+        clipSnapshot = recording ? clips : []
+    }
+
+    func endClipSelection() { clipSnapshot = [] }
+
     @discardableResult func restore(_ text: String) -> Bool {
-        guard recording, clips.contains(text) else { return false }
-        board.clearContents()
-        let restored = board.setString(text, forType: .string)
-        if restored { promote(text) }
+        sample()
+        guard recording, clips.contains(text), copy(text) else { return false }
+        promote(text)
         lastChange = board.changeCount
-        return restored
+        return true
+    }
+
+    func copy(_ text: String) -> Bool {
+        board.clearContents()
+        return board.setString(text, forType: .string)
     }
 
     private func promote(_ text: String) {
-        clips.removeAll { $0 == text }
-        clips.insert(text, at: 0)
-        clips = Array(clips.prefix(10))
+        if clips.first == text { return }
+        clips = [text] + clips.filter { $0 != text }.prefix(9)
     }
 
     func clear() {
-        clips.removeAll()
+        endClipSelection()
+        clips = []
         if recording { lastChange = board.changeCount }
     }
 }
@@ -227,7 +281,10 @@ struct WheelConfigurationView: View {
         self.scrollRequest = scrollRequest
     }
     @State private var address = ""
+    @State private var siteName = ""
+    @State private var dragID = UUID().uuidString
     @State private var invalidAddress = false
+    @ReducedMotion private var reduceMotion
     @State private var jumpRequest = 0
 
     private var sectionJump: Binding<WheelSettingsSection> {
@@ -296,7 +353,7 @@ struct WheelConfigurationView: View {
                          set: preferences.setProjectOpener)
         }
         Hairline()
-        if let notice = wheel.notice { message(notice, color: T.red) }
+        if let notice = wheel.notice { message(notice, color: wheel.noticeIsError ? T.red : T.muted) }
         if projects.projects.isEmpty { message(L10n.t("Select projects in Projects")) }
         if projects.projects.filter({ $0.record?.wheelMember == true }).count > 6 {
             message(L10n.t("First six selected projects appear on the wheel."))
@@ -333,14 +390,11 @@ struct WheelConfigurationView: View {
         }
         Hairline()
         ForEach(preferences.websites, id: \.self) { url in
-            HStack {
-                Text(url.absoluteString).lineLimit(1).truncationMode(.middle)
-                Spacer()
-                IconButton(symbol: "minus.circle", label: L10n.t("Remove website")) { preferences.removeWebsite(url) }
-            }.font(T.body).padding(.horizontal, T.s3).frame(minHeight: T.rowSingle)
+            websiteRow(url)
             Hairline()
         }
         HStack {
+            MiniField(placeholder: L10n.t("Name (optional)"), text: $siteName, width: 128).onSubmit(addSite)
             MiniField(placeholder: "https://example.com", text: $address).onSubmit(addSite)
             Button(L10n.t("Add website"), action: addSite)
                 .buttonStyle(PillButtonStyle(kind: .secondary)).disabled(address.isEmpty || preferences.websites.count >= 6)
@@ -360,8 +414,35 @@ struct WheelConfigurationView: View {
         Text(text).font(T.small).foregroundStyle(color).frame(maxWidth: .infinity, alignment: .leading).padding(T.s2)
     }
 
+    private func websiteRow(_ url: URL) -> some View {
+        let name = Binding(get: { preferences.websiteNames[url.absoluteString] ?? "" },
+                           set: { preferences.renameWebsite(url, to: $0) })
+        let index = preferences.websites.firstIndex(of: url) ?? 0
+        return HStack(spacing: T.s2) {
+            Image(systemName: "line.3.horizontal").foregroundStyle(T.muted)
+                .frame(width: 20, height: 24).contentShape(Rectangle())
+                .pointerCursor(.openHand).help(L10n.t("Drag to reorder"))
+                .accessibilityLabel(L10n.t("Drag to reorder"))
+                .draggable(dragID + ":" + String(index))
+            MiniField(placeholder: L10n.t("Name (optional)"), text: name, width: 128)
+            Text(verbatim: url.absoluteString).font(T.small).foregroundStyle(T.fg2)
+                .lineLimit(1).truncationMode(.middle).help(url.absoluteString)
+            Spacer(minLength: 0)
+            IconButton(symbol: "minus.circle", label: L10n.t("Remove website")) { preferences.removeWebsite(url) }
+        }
+        .padding(.horizontal, T.s2).frame(minHeight: T.rowSingle + 6).contentShape(Rectangle())
+        .dropDestination(for: String.self) { items, _ in
+            guard items.count == 1, let token = items.first, token.hasPrefix(dragID + ":"),
+                  let from = Int(token.dropFirst(dragID.count + 1)), preferences.websites.indices.contains(from) else { return false }
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.16)) {
+                preferences.moveWebsite(preferences.websites[from], to: url)
+            }
+            return true
+        }
+    }
+
     private func addSite() {
-        invalidAddress = !preferences.addWebsite(address)
-        if !invalidAddress { address = "" }
+        invalidAddress = !preferences.addWebsite(address, name: siteName)
+        if !invalidAddress { address = ""; siteName = "" }
     }
 }

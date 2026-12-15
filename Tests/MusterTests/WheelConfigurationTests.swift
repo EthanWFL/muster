@@ -32,6 +32,125 @@ import MusterCore
         copy("last"); prefs.setRecording(false); copy("disabled"); #expect(prefs.clips.isEmpty)
     }
 
+    @Test func clipboardSelectionStaysPutAndRevalidatesBeforeCopying() throws {
+        let board = NSPasteboard.withUniqueName()
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let model = PanelModel(projectDefaults: defaults)
+        let wheel = ProjectWheelController(projects: model.projects, defaults: defaults, board: board)
+        let prefs = wheel.preferences
+        defer {
+            if wheel.isVisible { wheel.toggle() }
+            prefs.setRecording(false)
+            board.releaseGlobally()
+            defaults.removePersistentDomain(forName: suite)
+        }
+        prefs.setRecording(true)
+        let original = "let message = 42\nprint(message)\n"
+        try #require(prefs.copy(original))
+        wheel.toggle()
+        wheel.toggleExpanded()
+        wheel.activateModule(.clipboard)
+        #expect(prefs.clipSnapshot == [original])
+        try #require(prefs.copy("newer"))
+        prefs.sample()
+        #expect(prefs.clipSnapshot == [original] && prefs.clips == ["newer", original])
+        wheel.restoreClip(original)
+        #expect(board.string(forType: .string) == original)
+        #expect(!wheel.expanded && prefs.clipSnapshot.isEmpty && prefs.clips.first == original)
+        #expect(wheel.notice == L10n.t("Copied") && !wheel.noticeIsError && wheel.blinkRequest != nil)
+
+        wheel.toggleExpanded()
+        wheel.activateModule(.clipboard)
+        #expect(prefs.clipSnapshot == [original, "newer"])
+        for i in 0..<10 {
+            try #require(prefs.copy("entry \(i)"))
+            if i < 9 { prefs.sample() }
+        }
+        #expect(prefs.clipSnapshot.first == original)
+        let generation = board.changeCount
+        wheel.restoreClip(original)
+        #expect(board.changeCount == generation && board.string(forType: .string) == "entry 9")
+        #expect(wheel.noticeIsError && wheel.shakeRequest != nil && !wheel.expanded)
+        wheel.toggleExpanded()
+        wheel.activateModule(.clipboard)
+        #expect(prefs.clipSnapshot.count == 10 && prefs.clipSnapshot.first == "entry 9")
+        prefs.clear()
+        #expect(prefs.clipSnapshot.isEmpty && prefs.clips.isEmpty)
+        try #require(prefs.copy("fresh"))
+        wheel.activateModule(.projects)
+        wheel.activateModule(.clipboard)
+        #expect(prefs.clipSnapshot == ["fresh"])
+        prefs.setRecording(false)
+        #expect(prefs.clips.isEmpty && prefs.clipSnapshot.isEmpty && !prefs.restore("fresh"))
+    }
+
+    @Test func clipboardPreviewClassifiesLocalSamplesWithoutExecutingThem() {
+        let cases = [
+            ("ordinary text", "doc.on.doc", "ordinary text"),
+            ("https://guest@example.org/a?q=1", "link", "example.org/a?q=1"),
+            ("~/My Files/report.pdf", "folder", "report.pdf"),
+            ("/tmp/a", "folder", "a"),
+            ("{\"a\": 1}", "curlybraces", "{\"a\": 1}"),
+            ("[1,\n2]", "curlybraces", "[1, 2]"),
+            ("{invalid}", "doc.on.doc", "{invalid}"),
+            ("func start() {\n    run()\n}", "chevron.left.forwardslash.chevron.right", "func start() {"),
+            ("first line\nsecond line", "doc.on.doc", "first line second line"),
+            ("00123", "number", "00123")
+        ]
+        for (text, symbol, label) in cases {
+            let preview = WheelFlyout.clipPreview(text)
+            #expect(preview.symbol == symbol && preview.label == label)
+            #expect(NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil)
+        }
+    }
+
+    @Test func websiteAliasesAndDragOrderPreserveExistingURLs() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(["https://example.org/docs", "https://swift.org/download"], forKey: "WheelWebsites")
+        let prefs = WheelPreferences(defaults: defaults)
+        let first = try #require(prefs.websites.first)
+        let second = try #require(prefs.websites.last)
+        #expect(prefs.websiteLabel(first) == "example.org")
+        #expect(prefs.addWebsite("https://example.org/api", name: "  接口文档  "))
+        let third = try #require(prefs.websites.last)
+        #expect(prefs.websiteLabel(third) == "接口文档")
+        #expect(prefs.websiteLabel(first) == "example.org")
+        prefs.renameWebsite(third, to: "")
+        #expect(prefs.websiteLabel(first) == "example.org/docs")
+        prefs.renameWebsite(third, to: "接口文档")
+        prefs.renameWebsite(first, to: "开发 文档")
+        prefs.moveWebsite(first, to: third)
+        #expect(prefs.websites == [second, third, first])
+        prefs.moveWebsite(third, to: second)
+        let loaded = WheelPreferences(defaults: defaults)
+        #expect(loaded.websites == [third, second, first])
+        #expect(loaded.websiteLabel(first) == "开发 文档" && loaded.websiteLabel(third) == "接口文档")
+        loaded.renameWebsite(first, to: "")
+        loaded.removeWebsite(third)
+        #expect(loaded.websiteLabel(first) == "example.org")
+        #expect(loaded.addWebsite(third.absoluteString))
+        #expect(loaded.websiteLabel(third) == "example.org/api")
+        #expect(loaded.addWebsite("https://example.org/api?id=2"))
+        let query = try #require(loaded.websites.last)
+        #expect(loaded.websiteLabel(third) != loaded.websiteLabel(query))
+        #expect(!loaded.addWebsite("file:///etc/passwd", name: "bad"))
+    }
+
+    @Test func failedProjectOpenDoesNotBlinkOrClaimSuccess() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = PanelModel(projectDefaults: defaults)
+        let wheel = model.projects.wheel
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent(suite).path
+        wheel.open(WheelProject(id: missing, name: "Missing"))
+        #expect(wheel.noticeIsError && wheel.shakeRequest != nil && wheel.blinkRequest == nil)
+        #expect(wheel.notice == L10n.t("Project folder unavailable: %@", missing))
+    }
+
     @Test func websiteAndModuleConfigurationSurviveRestart() throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -105,6 +224,45 @@ import MusterCore
         #expect(preview.isLink && preview.label == "example.com:8443/projects/path/report?q=1#section")
         let plain = WheelFlyout.clipPreview("https://example.com followed by text")
         #expect(!plain.isLink && plain.label.hasPrefix("https://"))
+    }
+
+    @Test func hoverExpansionKeepsHubCenteredAndCornersClear() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let area = try #require(NSScreen.main).visibleFrame
+        let center = CGPoint(x: area.midX, y: NSEvent.mouseLocation.y > area.midY ? area.midY - 100 : area.midY + 100)
+        defaults.set(NSStringFromPoint(center), forKey: "MusterProjectWheelCenter")
+        let wheel = PanelModel(projectDefaults: defaults).projects.wheel
+        let existing = Set(NSApplication.shared.windows.map(ObjectIdentifier.init))
+        wheel.toggle()
+        defer { if wheel.isVisible { wheel.toggle() } }
+        let window = try #require(NSApp.windows.first {
+            !existing.contains(ObjectIdentifier($0)) && $0.isVisible && $0.frame.width == ProjectWheelController.hubSize
+        })
+        let layer = try #require(window.contentView?.layer)
+        let side = Int(ProjectWheelController.diameter)
+        let context = try #require(CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
+            bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let bytes = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        func alpha(_ x: Int, _ y: Int) -> UInt8 { bytes[(y * side + x) * 4 + 3] }
+        wheel.hoverHub(true)
+        try await waitUntil("the expanded wheel reaches the presentation layer", interval: .milliseconds(8)) {
+            wheel.expanded && layer.presentation()?.bounds.width == ProjectWheelController.diameter
+        }
+        // The outgoing 48 pt stroke used to remain at the old origin during the fade.
+        // Sample its diagonal intersection in every corner until the outer ring is visible.
+        let inset = Int(ProjectWheelController.hubSize / 6)
+        try await waitUntil("the outer ring appears with no displaced stroke", interval: .milliseconds(8)) {
+            guard let frame = layer.presentation() else { return false }
+            context.clear(frame.bounds)
+            frame.render(in: context)
+            for x in [inset, side - 1 - inset] {
+                for y in [inset, side - 1 - inset] { #expect(alpha(x, y) == 0) }
+            }
+            #expect(alpha(side / 2, side / 2) > 0)
+            return alpha(side / 2, inset) > 240
+        }
     }
 
     @Test func emptyProjectSectorOpensConfigurationFlyoutWithoutGrowingWheel() throws {
@@ -266,13 +424,12 @@ extension WheelConfigurationTests {
         wheel.hoverModule(.websites)
         #expect(wheel.hoveredModule == .websites)
         wheel.track(false)
-        try await waitUntil("the hover dwell settles on the tracked module",
+        try await waitUntil("pinning keeps hover switching enabled",
                             observing: { "activeModule: \(String(describing: wheel.activeModule))" }) {
-            wheel.activeModule == .projects
+            wheel.activeModule == .websites
         }
+        wheel.activateModule(.projects)
         #expect(wheel.activeModule == .projects)
-        wheel.activateModule(.websites)
-        #expect(wheel.activeModule == .websites)
         #expect(wheel.expanded && wheel.pinned)
         wheel.toggleExpanded()
         #expect(!wheel.expanded && !wheel.pinned)
@@ -282,6 +439,126 @@ extension WheelConfigurationTests {
         let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
         panel.sendEvent(escape)
         #expect(!wheel.expanded && !wheel.pinned)
+    }
+
+    @Test func displacedHubKeepsOriginalClickUntilPointerMoves() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let area = try #require(NSScreen.main).visibleFrame
+        let point = CGPoint(x: area.maxX - 24, y: area.midY)
+        defaults.set(NSStringFromPoint(point), forKey: "MusterProjectWheelCenter")
+        let model = PanelModel(projectDefaults: defaults)
+        let wheel = model.projects.wheel
+        let previous = Set(NSApplication.shared.windows.map(ObjectIdentifier.init))
+        wheel.toggle()
+        defer { if wheel.isVisible { wheel.toggle() } }
+        wheel.enteredHub(at: point)
+        wheel.hoverModule(.websites, at: point)
+        #expect(wheel.hoveredModule == nil)
+        // Deliver the actual click to SwiftUI without moving the system pointer.
+        let window = try #require(NSApp.windows.first {
+            !previous.contains(ObjectIdentifier($0)) && $0.isVisible && $0.frame.width == ProjectWheelController.diameter
+        })
+        window.contentView?.layoutSubtreeIfNeeded()
+        for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
+            let event = try #require(NSEvent.mouseEvent(with: type, location: window.convertPoint(fromScreen: point),
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            window.sendEvent(event)
+        }
+        try await waitUntil("stationary click pins the resized wheel") { wheel.pinned }
+        #expect(wheel.activeModule == nil)
+        wheel.tapRing(.websites, at: CGPoint(x: point.x + 10, y: point.y))
+        #expect(wheel.activeModule == .websites)
+        wheel.collapse()
+        wheel.enteredHub(at: point)
+        wheel.hoverModule(.websites, at: CGPoint(x: point.x + 8, y: point.y))
+        wheel.tapRing(.websites, at: point)
+        #expect(!wheel.pinned && wheel.activeModule == .websites)
+    }
+
+    @Test func duplicateProjectTitlesUseShortestDistinctDirectory() {
+        let a = WheelProject(id: "/app/go/nebula", name: "nebula")
+        let b = WheelProject(id: "/lab/go/nebula", name: "nebula")
+        let c = WheelProject(id: "/lab/muster", name: "muster")
+        #expect(WheelFlyout.projectDetail(a, among: [a,b,c]) == "app/go")
+        #expect(WheelFlyout.projectDetail(b, among: [a,b,c]) == "lab/go")
+        #expect(WheelFlyout.projectDetail(c, among: [a,b,c]) == nil)
+    }
+
+    @Test func slowTransitKeepsListAndStoppingSwitchesIt() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let screen = try #require(NSScreen.main).visibleFrame
+        let targetY = NSEvent.mouseLocation.y > screen.midY ? screen.minY + 80 : screen.midY
+        let anchor = CGPoint(x: screen.maxX - 60, y: targetY)
+        defaults.set(NSStringFromPoint(anchor), forKey: "MusterProjectWheelCenter")
+        let model = PanelModel(projectDefaults: defaults)
+        let wheel = model.projects.wheel
+        for i in 0..<6 { _ = wheel.preferences.addWebsite("https://site\(i).example.org") }
+        let previous = Set(NSApp.windows.map(ObjectIdentifier.init))
+        wheel.toggle()
+        defer { if wheel.isVisible { wheel.toggle() } }
+        wheel.toggleExpanded()
+        wheel.activateModule(.websites)
+        let popup = try #require(NSApp.windows.first { window in
+            guard let host = window.contentView as? NSHostingView<WheelFlyout> else { return false }
+            return host.rootView.wheel === wheel && window.isVisible
+        })
+        let disk = try #require(NSApp.windows.first {
+            !previous.contains(ObjectIdentifier($0)) && $0.isVisible && $0 is NSPanel && $0.frame.width == ProjectWheelController.diameter
+        }).frame
+        #expect(popup.frame.minY >= disk.maxY - 1)
+        let origin = CGPoint(x: disk.midX + 41, y: disk.midY)
+        let end = CGPoint(x: popup.frame.midX, y: popup.frame.minY + 18)
+        let points = (0...200).compactMap { index -> CGPoint? in
+            let t = CGFloat(index) / 200
+            let p = CGPoint(x: origin.x + t * (end.x - origin.x), y: origin.y + t * (end.y - origin.y))
+            let local = CGPoint(x: p.x - disk.minX, y: disk.maxY - p.y)
+            return WheelSector.index(at: local, count: 4) == 0 ? p : nil
+        }
+        try #require(points.count >= 17, "Expected the route from \(origin) to \(end) to cross projects in \(disk)")
+        wheel.hoverModule(.websites, at: origin)
+        // The last row crosses a large part of the adjacent sector. Progress must
+        // still protect the visible list past the old 900 ms cutoff.
+        for step in 0...16 {
+            let point = points[step * (points.count - 1) / 16]
+            wheel.hoverModule(.projects, at: point)
+            try await Task.sleep(for: .milliseconds(60))
+            #expect(wheel.activeModule == .websites)
+        }
+        wheel.hoverModule(nil, at: end)
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(wheel.activeModule == .websites)
+        for step in 0..<10 {
+            let folder = CGPoint(x: disk.midX, y: disk.midY + 41 + CGFloat(step % 2) * 0.5)
+            wheel.hoverModule(.projects, at: folder)
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        #expect(wheel.activeModule == .projects)
+        #expect(wheel.pinned)
+    }
+
+    @Test func wakeRepositionsVisibleHubWithoutOverwritingItsSavedAnchor() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let area = try #require(NSScreen.main).visibleFrame
+        let start = CGPoint(x: area.midX, y: area.midY)
+        defaults.set(NSStringFromPoint(start), forKey: "MusterProjectWheelCenter")
+        let model = PanelModel(projectDefaults: defaults)
+        let wheel = model.projects.wheel
+        let previous = Set(NSApplication.shared.windows.map(ObjectIdentifier.init))
+        wheel.toggle()
+        defer { if wheel.isVisible { wheel.toggle() } }
+        let panel = try #require(NSApp.windows.first { $0.isVisible && !previous.contains(ObjectIdentifier($0)) && $0.frame.width == 48 })
+        let destination = CGPoint(x: area.minX + 2, y: area.midY)
+        defaults.set(NSStringFromPoint(destination), forKey: "MusterProjectWheelCenter")
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
+        #expect(panel.frame.minX == area.minX && area.contains(panel.frame))
+        #expect(defaults.string(forKey: "MusterProjectWheelCenter") == NSStringFromPoint(destination))
     }
 
     @Test func resettingWheelPositionClearsTheSavedAnchor() throws {

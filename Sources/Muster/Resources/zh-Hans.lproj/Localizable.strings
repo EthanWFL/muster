@@ -814,6 +814,10 @@
 
 "Reset position" = "重置位置";
 "Click to pin or close · Esc to close · Drag to move." = "点击固定或收起 · Esc 收起 · 拖动移动";
+"Name (optional)" = "名称（可选）";
+"Could not open the project folder." = "无法打开项目目录。";
+"Could not open the website." = "无法打开网站。";
+"Copy failed. Reopen the list and try again." = "复制失败，请重新打开列表后再试。";
 "Copied" = "已复制";
 "Copy path" = "复制路径";
 "Copy link" = "复制链接";
