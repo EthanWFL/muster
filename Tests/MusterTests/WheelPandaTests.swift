@@ -4,6 +4,8 @@ import MusterCore
 @testable import Muster
 
 @Suite @MainActor struct WheelPandaTests {
+    init() { TestUIEnvironment.isolate() }
+
     // MARK: 贴边自动隐藏
 
     @Test func edgeAutoHideIsOptionalAndPersists() throws {
@@ -44,6 +46,17 @@ import MusterCore
                       CGPoint(x: midEntry.minX, y: midEntry.maxY), CGPoint(x: midEntry.maxX, y: midEntry.minY)] {
             #expect(hub.contains(point))
         }
+        // 奇高可见区域（CI 常见的 1055/1059 高度）与 1x 坐标：frame 必须整点且不越界。
+        let odd = CGRect(x: 0, y: 62, width: 1920, height: 1059)
+        let centered = ProjectWheelController.frame(center: CGPoint(x: odd.midX, y: odd.midY),
+                                                    diameter: ProjectWheelController.hubSize, within: odd)
+        #expect(centered.origin.x == centered.origin.x.rounded())
+        #expect(centered.origin.y == centered.origin.y.rounded())
+        #expect(odd.contains(centered))
+        #expect(abs(centered.midY - odd.midY) <= 0.5)
+        let entry = ProjectWheelController.edgeEntryFrame(anchor: CGPoint(x: odd.minX + 24, y: odd.midY),
+                                                          size: size, side: .left, within: odd)
+        #expect(entry.origin.y == entry.origin.y.rounded() && odd.contains(entry))
     }
 
     @Test func edgeAutoHideKeepsSmallEntryAndRevealsWithoutDrift() async throws {
@@ -54,14 +67,14 @@ import MusterCore
         defaults.set(NSStringFromPoint(CGPoint(x: area.minX + 2, y: area.midY)), forKey: "MusterProjectWheelCenter")
         let model = PanelModel(projectDefaults: defaults)
         let wheel = model.projects.wheel
+        let recorder = TestUIEnvironment.configure(wheel)
         wheel.preferences.setEdgeAutoHide(true)
         wheel.pointerLocation = { CGPoint(x: area.midX, y: area.midY) }
         let previous = Set(NSApplication.shared.windows.map(ObjectIdentifier.init))
         wheel.toggle()
         defer { if wheel.isVisible { wheel.toggle() } }
-        let panel = try #require(NSApp.windows.first {
-            !previous.contains(ObjectIdentifier($0)) && $0.isVisible && $0 is NSPanel
-        })
+        let panel = try #require(TestUIEnvironment.window(MusterWindowID.wheelPanel, since: previous))
+        TestUIEnvironment.expectShown(panel, recorder: recorder)
 
         // 收起时只剩贴边的小入口，面板窗口本身也缩到入口大小，不留下透明区域挡点击。
         #expect(wheel.edgeHidden)
@@ -75,7 +88,16 @@ import MusterCore
         wheel.hoverEdgeEntry(true)
         try await waitUntil("靠近入口恢复熊猫") { !wheel.edgeHidden && panel.frame.width == ProjectWheelController.hubSize }
         let hubFrame = panel.frame
-        #expect(hubFrame.minX == area.minX && hubFrame.midY == area.midY)
+        // 窗口 frame 以整点对齐；奇高可见区域或 1x 屏上 midY 只能落在半像素内，
+        // 这里用与控制器同一套夹取/整点规则精确断言，避免把坐标量化误判成漂移。
+        let expectedHub = ProjectWheelController.frame(
+            center: CGPoint(x: area.minX + ProjectWheelController.hubSize / 2, y: area.midY),
+            diameter: ProjectWheelController.hubSize, within: area)
+        #expect(hubFrame == expectedHub)
+        #expect(hubFrame.minX == area.minX)
+        #expect(abs(hubFrame.midY - area.midY) <= 0.5)
+        if area.midY == area.midY.rounded() { #expect(hubFrame.midY == area.midY) }
+        #expect(hubFrame.origin.x == hubFrame.origin.x.rounded() && hubFrame.origin.y == hubFrame.origin.y.rounded())
         #expect(hubFrame.width == ProjectWheelController.hubSize)
 
         wheel.hoverHub(true)
@@ -105,15 +127,15 @@ import MusterCore
         defaults.set(NSStringFromPoint(CGPoint(x: area.minX + 2, y: area.midY)), forKey: "MusterProjectWheelCenter")
         let model = PanelModel(projectDefaults: defaults)
         let wheel = model.projects.wheel
+        let recorder = TestUIEnvironment.configure(wheel)
         wheel.preferences.setEdgeAutoHide(true)
         let far = CGPoint(x: area.midX, y: area.midY)
         wheel.pointerLocation = { far }
         let previous = Set(NSApplication.shared.windows.map(ObjectIdentifier.init))
         wheel.toggle()
         defer { if wheel.isVisible { wheel.toggle() } }
-        let panel = try #require(NSApp.windows.first {
-            !previous.contains(ObjectIdentifier($0)) && $0.isVisible && $0 is NSPanel
-        })
+        let panel = try #require(TestUIEnvironment.window(MusterWindowID.wheelPanel, since: previous))
+        TestUIEnvironment.expectShown(panel, recorder: recorder)
         #expect(wheel.edgeHidden)
 
         // 固定展开：指针离开也不隐藏。
@@ -124,6 +146,7 @@ import MusterCore
         wheel.enteredHub(at: approach)
         wheel.toggleExpanded()
         #expect(wheel.expanded && wheel.pinned)
+        if let recorder { #expect(recorder.count(.makeKey, for: panel) >= 1) }
         wheel.pointerLocation = { far }
         wheel.hoverHub(false)
         try await Task.sleep(for: .milliseconds(450))
@@ -158,6 +181,7 @@ import MusterCore
         #expect(!wheel.edgeHidden && panel.frame.width == ProjectWheelController.hubSize)
         wheel.dragEnded()
         try await waitUntil("拖动结束并离开后隐藏") { wheel.edgeHidden }
+        TestUIEnvironment.expectNoVisibleWindow()
     }
 
     @Test func edgeAutoHideLeavesNonEdgePandaAlone() async throws {
@@ -168,16 +192,17 @@ import MusterCore
         defaults.set(NSStringFromPoint(CGPoint(x: area.midX, y: area.midY)), forKey: "MusterProjectWheelCenter")
         let model = PanelModel(projectDefaults: defaults)
         let wheel = model.projects.wheel
+        let recorder = TestUIEnvironment.configure(wheel)
         wheel.preferences.setEdgeAutoHide(true)
         wheel.pointerLocation = { CGPoint(x: area.midX, y: area.maxY - 10) }
         let previous = Set(NSApplication.shared.windows.map(ObjectIdentifier.init))
         wheel.toggle()
         defer { if wheel.isVisible { wheel.toggle() } }
-        let panel = try #require(NSApp.windows.first {
-            !previous.contains(ObjectIdentifier($0)) && $0.isVisible && $0 is NSPanel
-        })
+        let panel = try #require(TestUIEnvironment.window(MusterWindowID.wheelPanel, since: previous))
+        TestUIEnvironment.expectShown(panel, recorder: recorder)
         try await Task.sleep(for: .milliseconds(350))
         #expect(!wheel.edgeHidden && panel.frame.width == ProjectWheelController.hubSize)
+        TestUIEnvironment.expectNoVisibleWindow()
     }
 
     @Test func hiddenEntryRepositionsOnWakeWithoutBeingLost() async throws {
@@ -188,18 +213,19 @@ import MusterCore
         defaults.set(NSStringFromPoint(CGPoint(x: area.maxX - 2, y: area.midY)), forKey: "MusterProjectWheelCenter")
         let model = PanelModel(projectDefaults: defaults)
         let wheel = model.projects.wheel
+        let recorder = TestUIEnvironment.configure(wheel)
         wheel.preferences.setEdgeAutoHide(true)
         wheel.pointerLocation = { CGPoint(x: area.midX, y: area.midY) }
         let previous = Set(NSApplication.shared.windows.map(ObjectIdentifier.init))
         wheel.toggle()
         defer { if wheel.isVisible { wheel.toggle() } }
-        let panel = try #require(NSApp.windows.first {
-            !previous.contains(ObjectIdentifier($0)) && $0.isVisible && $0 is NSPanel
-        })
+        let panel = try #require(TestUIEnvironment.window(MusterWindowID.wheelPanel, since: previous))
         #expect(wheel.edgeHidden && panel.frame.maxX == area.maxX)
-        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
+        TestUIEnvironment.expectShown(panel, recorder: recorder)
+        wheel.workspaceNotifications.post(name: NSWorkspace.didWakeNotification, object: nil)
         #expect(wheel.edgeHidden && panel.frame.maxX == area.maxX)
         #expect(area.contains(panel.frame) && panel.frame.size == ProjectWheelController.edgeEntrySize)
+        TestUIEnvironment.expectNoVisibleWindow()
     }
 
     // MARK: 熊猫 Agent 状态反馈
@@ -224,6 +250,7 @@ import MusterCore
             try? FileManager.default.removeItem(at: root)
         }
         let (model, wheel) = makeWheelState(root, defaults)
+        _ = TestUIEnvironment.configure(wheel)
         wheel.pointerLocation = { CGPoint(x: 0, y: 0) }
         defer { if wheel.isVisible { wheel.toggle() } }
         let now = Date()
@@ -262,6 +289,7 @@ import MusterCore
         #expect(wheel.shakeRequest == nil)
         wheel.noteExecutionFailure()
         #expect(wheel.panda.phase == .failed && wheel.shakeRequest != nil)
+        TestUIEnvironment.expectNoVisibleWindow()
     }
 
     @Test func longIdleRestsUntilPointerApproaches() async throws {
@@ -274,6 +302,7 @@ import MusterCore
             try? FileManager.default.removeItem(at: root)
         }
         let (model, wheel) = makeWheelState(root, defaults)
+        _ = TestUIEnvironment.configure(wheel)
         wheel.pointerLocation = { CGPoint(x: 0, y: 0) }
         defer { if wheel.isVisible { wheel.toggle() } }
         let old = Date().addingTimeInterval(-600)
@@ -291,6 +320,7 @@ import MusterCore
         wheel.track(false)
         wheel.hoverHub(false)
         #expect(!wheel.isAwake && wheel.panda.resting)
+        TestUIEnvironment.expectNoVisibleWindow()
     }
 
     @Test func screenSleepStopsAnimationRequestsAndWakeRefreshes() async throws {
@@ -303,6 +333,7 @@ import MusterCore
             try? FileManager.default.removeItem(at: root)
         }
         let (model, wheel) = makeWheelState(root, defaults)
+        _ = TestUIEnvironment.configure(wheel)
         wheel.pointerLocation = { CGPoint(x: 0, y: 0) }
         defer { if wheel.isVisible { wheel.toggle() } }
         let now = Date()
@@ -312,7 +343,7 @@ import MusterCore
         wheel.toggle()
         try await waitUntil("初始状态就绪") { wheel.panda.phase == .inactive }
 
-        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
+        wheel.workspaceNotifications.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
         try await waitUntil("屏幕休眠停止动画") { !wheel.screenActive }
         let lift = wheel.liftRequest
         let blink = wheel.blinkRequest
@@ -321,9 +352,10 @@ import MusterCore
         try await Task.sleep(for: .milliseconds(150))
         #expect(wheel.liftRequest == lift && wheel.blinkRequest == blink)
 
-        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
+        wheel.workspaceNotifications.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
         try await waitUntil("唤醒后正确刷新状态") { wheel.screenActive && wheel.panda.phase == .working }
         #expect(wheel.liftRequest != lift)
+        TestUIEnvironment.expectNoVisibleWindow()
     }
 
     @Test func lockScreenStopsAnimationAndUnlockRefreshes() async throws {
@@ -336,6 +368,7 @@ import MusterCore
             try? FileManager.default.removeItem(at: root)
         }
         let (model, wheel) = makeWheelState(root, defaults)
+        _ = TestUIEnvironment.configure(wheel)
         wheel.pointerLocation = { CGPoint(x: 0, y: 0) }
         defer { if wheel.isVisible { wheel.toggle() } }
         let now = Date()
@@ -357,5 +390,6 @@ import MusterCore
         wheel.setScreenActive(true)
         try await waitUntil("解锁后刷新状态") { wheel.screenActive && wheel.panda.phase == .working }
         #expect(wheel.liftRequest != lift)
+        TestUIEnvironment.expectNoVisibleWindow()
     }
 }

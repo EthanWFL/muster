@@ -5,6 +5,8 @@ import Testing
 @testable import Muster
 
 @Suite(.serialized) @MainActor struct AppearanceTests {
+    init() { TestUIEnvironment.isolate() }
+
     @Test func menuBarUsesTheOpenEyedPandaFrame() {
         let frames = MenuBarIcon.frames
         #expect(frames.count == 7)
@@ -23,11 +25,15 @@ import Testing
         let surface = PanelSurfaceState()
         surface.isVisible = false
         let host = NSHostingView(rootView: Header(surface: surface))
-        let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 24, height: 24),
+        // 默认离屏放置且不 orderFront；只有显式真窗口模式才在桌面显示。
+        let origin = TestUIEnvironment.allowsRealWindows ? NSPoint(x: 80, y: 80) : NSPoint(x: -10_000, y: -10_000)
+        let window = NSWindow(contentRect: NSRect(origin: origin, size: NSSize(width: 24, height: 24)),
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = host
-        window.orderFront(nil)
+        if TestUIEnvironment.allowsRealWindows { window.orderFront(nil) }
         defer { window.orderOut(nil) }
+        if !TestUIEnvironment.allowsRealWindows { #expect(!window.isVisible) }
+        TestUIEnvironment.expectNoVisibleWindow()
         func pixels() throws -> Data {
             host.layoutSubtreeIfNeeded()
             host.displayIfNeeded()
@@ -127,7 +133,7 @@ import Testing
         app.appearance = NSAppearance(named: .aqua)
 
         Theme.shared.apply(SettingsStore(defaults: defaults).appearance)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 560),
+        let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 420, height: 560),
                               styleMask: [.titled], backing: .buffered, defer: false)
         #expect(window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
         #expect(Theme.shared.isDark)

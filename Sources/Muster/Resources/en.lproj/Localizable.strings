@@ -859,3 +859,17 @@
 "%@ (limited)" = "%@ (limited)";
 
 "No recorded calls in 30 days · limited data" = "No recorded calls in 30 days · limited data";
+
+"Enable temporary summon shortcut" = "Enable temporary summon shortcut";
+"Middle mouse button" = "Middle mouse button";
+"Mouse buttons need Input Monitoring or Accessibility permission; until granted only the shortcut works." = "Mouse buttons need Input Monitoring or Accessibility permission; until granted only the shortcut works.";
+"Open" = "Open";
+"Press a shortcut with ⌘/⌥/⌃/⇧; Esc cancels." = "Press a shortcut with ⌘/⌥/⌃/⇧; Esc cancels.";
+"Press keys…" = "Press keys…";
+"Record shortcut" = "Record shortcut";
+"Remove from quick list" = "Remove from quick list";
+"Shortcut" = "Shortcut";
+"Side mouse buttons" = "Side mouse buttons";
+"Temporary summon" = "Temporary summon";
+"Temporary wheel opens at the pointer and restores its docked position when dismissed." = "Temporary wheel opens at the pointer and restores its docked position when dismissed.";
+"This shortcut is already used for the quick panel." = "This shortcut is already used for the quick panel.";

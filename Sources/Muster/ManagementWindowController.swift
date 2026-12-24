@@ -35,9 +35,12 @@ final class ManagementWindowController: NSWindowController, NSWindowDelegate {
     private let model: PanelModel
     private let surfaceID = UUID()
     private let surface = PanelSurfaceState()
+    /// 窗口展示策略；测试默认注入离屏策略，不 showWindow / 激活 NSApp / 抢 key。
+    var presentation: WindowPresentation
 
-    init(model: PanelModel) {
+    init(model: PanelModel, presentation: WindowPresentation? = nil) {
         self.model = model
+        self.presentation = presentation ?? .desktop
         super.init(window: nil)
         surface.isVisible = false
     }
@@ -55,6 +58,7 @@ final class ManagementWindowController: NSWindowController, NSWindowDelegate {
             let window = NSWindow(contentRect: NSRect(origin: .zero, size: Self.defaultSize),
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable],
                                   backing: .buffered, defer: false)
+            window.identifier = MusterWindowID.managementWindow
             window.title = "Muster"
             // The menu bar panel lives on every Space; the management window must follow it
             // instead of pulling the user back to the Space where the window was last shown.
@@ -103,9 +107,7 @@ final class ManagementWindowController: NSWindowController, NSWindowDelegate {
         }
         if window.frame != frame { window.setFrame(frame, display: false) }
         if window.isMiniaturized { window.deminiaturize(nil) }
-        showWindow(nil)
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
+        presentation.activateAndShow(window)
         surface.isVisible = true
     }
 
@@ -123,8 +125,19 @@ final class ManagementWindowController: NSWindowController, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         surface.isVisible = false
         model.env.setVisible(false, owner: surfaceID)
+        if let window { presentation.hide(window) }
         // Unmount the view so page visibility and editor focus are released.
         window?.contentViewController = nil
+    }
+
+    /// 离屏窗口没有进入窗口服务器，AppKit 的 close 不会触发关闭回调；
+    /// 直接执行同一清理路径，保证窗口控制回归不依赖真实显示。
+    override func close() {
+        if let window, !window.isVisible {
+            windowWillClose(Notification(name: NSWindow.willCloseNotification, object: window))
+            return
+        }
+        super.close()
     }
 
     func windowDidMiniaturize(_ notification: Notification) {

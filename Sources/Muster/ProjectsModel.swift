@@ -73,6 +73,12 @@ final class ProjectsModel: ObservableObject {
         perform { [store] in try await store.setWheelMember(project.path, enabled) }
     }
 
+    /// 只移出快捷列表，不删除项目记录或目录。
+    func removeFromWheel(_ path: String) {
+        guard let project = projects.first(where: { $0.path == path }) else { return }
+        setWheelMember(project, false)
+    }
+
     func pin(_ project: WorkspaceProject) {
         perform { [store] in try await store.pin(project.path, !project.isPinned) }
     }

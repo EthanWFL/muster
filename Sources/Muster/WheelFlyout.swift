@@ -1,15 +1,10 @@
 import AppKit
 import SwiftUI
 
-struct WheelFlyout: View {
-    @ObservedObject var wheel: ProjectWheelController
-    @ObservedObject var preferences: WheelPreferences
-    let module: WheelModule
-    @State private var hovered: Int?
-    @ObservedObject private var settings = SettingsStore.shared
-    private var rowHeight: CGFloat { settings.comfortableLayout ? 32 : 28 }
-
-    private struct Row {
+/// 列表行的模型与动作，供视图与键盘导航共用，保证键鼠操作同一份数据。
+@MainActor
+struct WheelFlyoutModel {
+    struct Row {
         let label: String
         var help: String?
         var symbol = "circle"
@@ -17,19 +12,24 @@ struct WheelFlyout: View {
         var path: String?
         var detail: String?
         var link: URL?
+        var project: WheelProject?
         var action: (() -> Void)? = nil
     }
 
-    private var rows: [Row] {
+    static func rows(module: WheelModule, wheel: ProjectWheelController, preferences: WheelPreferences) -> [Row] {
         switch module {
         case .projects:
             guard !wheel.visibleEntries.isEmpty else {
-                return [Row(label: L10n.t("Choose quick projects"), symbol: "folder.badge.plus") { wheel.openPage(.wheel, section: .projects) }]
+                return [Row(label: L10n.t("Choose quick projects"), symbol: "folder.badge.plus") {
+                    wheel.openPage(.wheel, section: .projects)
+                }]
             }
             let projects = Array(wheel.visibleEntries)
             return projects.map { entry in
                 Row(label: entry.name, help: entry.id, symbol: "folder", path: entry.id,
-                    detail: Self.projectDetail(entry, among: projects)) { wheel.open(entry) }
+                    detail: WheelFlyout.projectDetail(entry, among: projects), project: entry) {
+                    wheel.open(entry)
+                }
             }
         case .websites where !preferences.websites.isEmpty:
             return preferences.websites.map { url in
@@ -39,7 +39,7 @@ struct WheelFlyout: View {
             }
         case .clipboard where !preferences.clipSnapshot.isEmpty:
             return preferences.clipSnapshot.map { text in
-                let preview = Self.clipPreview(text)
+                let preview = WheelFlyout.clipPreview(text)
                 return Row(label: preview.label, symbol: preview.symbol, isLink: preview.isLink) {
                     wheel.restoreClip(text)
                 }
@@ -53,6 +53,36 @@ struct WheelFlyout: View {
         case .websites:
             return [Row(label: L10n.t("Add website"), symbol: "plus") { wheel.openPage(.wheel, section: .websites) }]
         }
+    }
+
+    static func popupSize(module: WheelModule, rows values: [Row], rowHeight: CGFloat, showsHandle: Bool) -> CGSize {
+        let font = NSFont.preferredFont(forTextStyle: .callout)
+        let caption = NSFont.preferredFont(forTextStyle: .caption1)
+        let handle: CGFloat = showsHandle ? 18 : 0
+        let width = values.map { row -> CGFloat in
+            let detail = row.detail.map { ($0 as NSString).size(withAttributes: [.font: caption]).width + 10 } ?? 0
+            let icon: CGFloat = row.path == nil && row.action != nil ? 22 : 0
+            return (row.label as NSString).size(withAttributes: [.font: font]).width + detail + icon + handle
+        }.max() ?? 0
+        let titleWidth = (module.title as NSString).size(withAttributes: [.font: caption]).width + 22
+        return CGSize(width: min(ceil(max(width, titleWidth)) + 26, module == .websites ? 190 : 264),
+                      height: CGFloat(values.count) * rowHeight + 32)
+    }
+}
+
+struct WheelFlyout: View {
+    @ObservedObject var wheel: ProjectWheelController
+    @ObservedObject var preferences: WheelPreferences
+    let module: WheelModule
+    @State private var hovered: Int?
+    @State private var dragID = UUID().uuidString
+    @State private var dropTarget: Int?
+    @ObservedObject private var settings = SettingsStore.shared
+    @ReducedMotion private var reduceMotion
+    private var rowHeight: CGFloat { wheel.rowHeight() }
+
+    private var rows: [WheelFlyoutModel.Row] {
+        WheelFlyoutModel.rows(module: module, wheel: wheel, preferences: preferences)
     }
 
     static func projectDetail(_ entry: WheelProject, among projects: [WheelProject]) -> String? {
@@ -106,19 +136,12 @@ struct WheelFlyout: View {
         return ClipPreview(label: label, symbol: "doc.on.doc")
     }
 
-    var popupSize: CGSize { popupSize(for: rows) }
+    var popupSize: CGSize {
+        WheelFlyoutModel.popupSize(module: module, rows: rows, rowHeight: rowHeight, showsHandle: wheel.pinned)
+    }
 
-    private func popupSize(for values: [Row]) -> CGSize {
-        let font = NSFont.preferredFont(forTextStyle: .callout)
-        let caption = NSFont.preferredFont(forTextStyle: .caption1)
-        let width = values.map { row -> CGFloat in
-            let detail = row.detail.map { ($0 as NSString).size(withAttributes: [.font: caption]).width + 10 } ?? 0
-            let icon: CGFloat = row.path == nil && row.action != nil ? 22 : 0
-            return (row.label as NSString).size(withAttributes: [.font: font]).width + detail + icon
-        }.max() ?? 0
-        let titleWidth = (module.title as NSString).size(withAttributes: [.font: caption]).width + 22
-        return CGSize(width: min(ceil(max(width, titleWidth)) + 26, module == .websites ? 176 : 244),
-                      height: CGFloat(values.count) * rowHeight + 32)
+    private func popupSize(for values: [WheelFlyoutModel.Row]) -> CGSize {
+        WheelFlyoutModel.popupSize(module: module, rows: values, rowHeight: rowHeight, showsHandle: wheel.pinned)
     }
 
     var body: some View {
@@ -133,22 +156,14 @@ struct WheelFlyout: View {
             .padding(.horizontal, 8).frame(height: 23, alignment: .leading)
             Hairline().frame(height: 1)
             ForEach(values.indices, id: \.self) { index in
-                if values[index].path != nil || values[index].link != nil {
-                    rowButton(index, values[index])
-                        .contextMenu {
-                            if let path = values[index].path {
-                                Button(L10n.t("Reveal in Finder")) {
-                                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-                                }
-                                Button(L10n.t("Copy path")) { wheel.copy(path) }
-                            }
-                            if let link = values[index].link {
-                                Button(L10n.t("Copy link")) { wheel.copy(link.absoluteString) }
-                            }
+                let row = values[index]
+                rowButton(index, row)
+                    .overlay(alignment: .top) {
+                        if dropTarget == index {
+                            Rectangle().fill(T.accent).frame(height: 2)
                         }
-                } else {
-                    rowButton(index, values[index])
-                }
+                    }
+                    .contextMenu { contextMenu(for: row) }
             }
         }.padding(4).font(T.seg).foregroundStyle(T.fg)
         .frame(width: size.width, height: size.height)
@@ -161,49 +176,112 @@ struct WheelFlyout: View {
         .onChange(of: size) { _, _ in DispatchQueue.main.async { wheel.positionFlyout() } }
     }
 
-    @ViewBuilder private func rowButton(_ index: Int, _ row: Row) -> some View {
+    @ViewBuilder private func contextMenu(for row: WheelFlyoutModel.Row) -> some View {
+        if let entry = row.project, let path = row.path {
+            Button(L10n.t("Open")) { wheel.open(entry) }
+            Divider()
+            Button("Visual Studio Code") { wheel.open(entry, bundleID: "com.microsoft.VSCode") }
+                .disabled(wheel.opener.applicationURL("com.microsoft.VSCode") == nil)
+            Button("Cursor") { wheel.open(entry, bundleID: "com.todesktop.230313mzl4w4u92") }
+                .disabled(wheel.opener.applicationURL("com.todesktop.230313mzl4w4u92") == nil)
+            Button("Finder") { wheel.open(entry, bundleID: "com.apple.finder") }
+            Button("Terminal") { wheel.open(entry, bundleID: "com.apple.Terminal") }
+            Divider()
+            Button(L10n.t("Copy path")) { wheel.copy(path) }
+            Button(L10n.t("Remove from quick list"), role: .destructive) { wheel.removeQuickProject(entry) }
+        } else if let link = row.link {
+            Button(L10n.t("Copy link")) { wheel.copy(link.absoluteString) }
+        }
+    }
+
+    private func dragToken(_ index: Int) -> String {
+        "\(dragID):\(module.rawValue):\(index)"
+    }
+
+    private func drop(_ items: [String], onto target: Int) -> Bool {
+        dropTarget = nil
+        guard wheel.pinned, let token = items.first else { return false }
+        let parts = token.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 3, String(parts[0]) == dragID, let tokenModule = WheelModule(rawValue: String(parts[1])),
+              tokenModule == module, let source = Int(parts[2]), source != target else { return false }
+        wheel.moveEntry(module: module, from: source, to: target)
+        return true
+    }
+
+    @ViewBuilder private func rowButton(_ index: Int, _ row: WheelFlyoutModel.Row) -> some View {
+        let highlighted = wheel.keyboardRow ?? wheel.pointerRow ?? hovered
         if let action = row.action {
-            Button(action: action) {
-                HStack(spacing: 8) {
-                    if row.path == nil {
-                        WheelRowIcon(symbol: row.symbol, website: row.link)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(hovered == index ? T.accent : T.muted)
-                            .frame(width: 14, height: 14)
-                            .accessibilityHidden(true)
-                    }
-                    Text(verbatim: row.label)
-                        .lineLimit(1)
-                        .truncationMode(row.isLink ? .middle : .tail)
-                        .foregroundStyle(hovered == index ? T.accent : T.fg)
-                    if let detail = row.detail {
-                        Text(verbatim: detail).font(T.micro).lineLimit(1).truncationMode(.middle)
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                            .foregroundStyle(hovered == index ? T.accent : T.muted)
-                    }
+            HStack(spacing: 4) {
+                if wheel.pinned, row.link != nil || row.project != nil {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(T.muted)
+                        .frame(width: 14, height: rowHeight)
+                        .contentShape(Rectangle())
+                        .pointerCursor(.openHand)
+                        .accessibilityLabel(L10n.t("Drag to reorder"))
+                        .draggable(dragToken(index)) {
+                            Text(verbatim: row.label).font(T.seg).padding(.horizontal, 6)
+                        }
                 }
-                .padding(.horizontal, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: rowHeight)
-                .contentShape(Rectangle())
+                Button {
+                    wheel.keyboardRow = nil
+                    action()
+                } label: {
+                    HStack(spacing: 8) {
+                        if row.path == nil {
+                            WheelRowIcon(symbol: row.symbol, website: row.link)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(highlighted == index ? T.accent : T.muted)
+                                .frame(width: 14, height: 14)
+                                .accessibilityHidden(true)
+                        }
+                        Text(verbatim: row.label)
+                            .lineLimit(1)
+                            .truncationMode(row.isLink ? .middle : .tail)
+                            .foregroundStyle(highlighted == index ? T.accent : T.fg)
+                        if let detail = row.detail {
+                            Text(verbatim: detail).font(T.micro).lineLimit(1).truncationMode(.middle)
+                                .frame(maxWidth: .infinity, alignment: .trailing)
+                                .foregroundStyle(highlighted == index ? T.accent : T.muted)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: rowHeight)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(WheelRowStyle(highlighted: highlighted == index, reduceMotion: reduceMotion))
+                .help(row.help ?? row.label)
+                .onHover { inside in
+                    guard inside else { if hovered == index { hovered = nil }; return }
+                    wheel.keyboardRow = nil
+                    wheel.pointerRow = nil
+                    hovered = index
+                }
             }
-            .buttonStyle(WheelRowStyle(hovered: hovered == index))
-            .help(row.help ?? row.label)
-            .onHover { inside in if inside { hovered = index } else if hovered == index { hovered = nil } }
+            .dropDestination(for: String.self) { items, _ in drop(items, onto: index) } isTargeted: { targeted in
+                dropTarget = targeted ? index : nil
+            }
         } else {
-            Text(verbatim: row.label).font(T.small).foregroundStyle(T.muted).padding(.horizontal, 8).frame(height: rowHeight)
+            Text(verbatim: row.label).font(T.small).foregroundStyle(T.muted).padding(.horizontal, 8)
+                .frame(maxWidth: .infinity, alignment: .leading).frame(height: rowHeight)
         }
     }
 }
 
 private struct WheelRowStyle: ButtonStyle {
-    let hovered: Bool
+    let highlighted: Bool
+    let reduceMotion: Bool
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.background {
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(configuration.isPressed ? T.accent.opacity(0.2) : (hovered ? T.accentSoft : .clear))
-        }
+        configuration.label
+            .background {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(configuration.isPressed ? T.accent.opacity(0.2) : (highlighted ? T.accentSoft : .clear))
+            }
+            .scaleEffect(reduceMotion ? 1 : (configuration.isPressed ? 0.98 : (highlighted ? 1.02 : 1)))
+            .animation(reduceMotion ? nil : InteractionMotion.hover, value: highlighted)
     }
 }
 

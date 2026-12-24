@@ -4,6 +4,7 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = PanelModel()
     private var statusItemController: StatusItemController?
+    private var wheelSummon: WheelSummonCoordinator?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 打包前也不出现 Dock 图标；打包后由 Info.plist 的 LSUIElement 接管
@@ -11,10 +12,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Theme.shared.apply(SettingsStore.shared.appearance)
         statusItemController = StatusItemController(model: model)
         model.start()
+        let summon = WheelSummonCoordinator(wheel: model.projects.wheel, settings: SettingsStore.shared)
+        summon.start()
+        wheelSummon = summon
         SettingsCoordinator.shared.start()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        wheelSummon?.stop()
         model.stop()
     }
 

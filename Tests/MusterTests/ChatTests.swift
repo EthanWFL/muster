@@ -4,6 +4,8 @@ import Testing
 @testable import Muster
 
 @Suite @MainActor struct ChatTests {
+    init() { TestUIEnvironment.isolate() }
+
     private typealias Client = OpenAIResponsesClient
 
     @Test func composerPlaceholderFollowsInputMethodComposition() throws {

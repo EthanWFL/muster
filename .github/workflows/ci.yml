@@ -22,6 +22,10 @@ jobs:
           fetch-depth: 0
       - name: Test
         run: Scripts/test.sh --no-parallel
+      - name: Verify real-window UI suites on isolated runner
+        env:
+          MUSTER_UI_TESTS: "1"
+        run: Scripts/test.sh --no-parallel --filter "WheelConfigurationTests|WheelPandaTests|ManagementWindowControllerTests|AppearanceTests"
       - name: Package and verify local app
         run: Scripts/package.sh
       - name: Verify update signing tool

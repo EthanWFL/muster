@@ -10,6 +10,8 @@ private struct ViewUsageClock: Clock {
 }
 
 @Suite(.serialized) @MainActor struct SkillsUsageViewTests {
+    init() { TestUIEnvironment.isolate() }
+
     @Test func skillsLibraryUsesUsageInOffscreenHostInOffAndOnStates() async throws {
         let base = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("muster-usage-view-" + UUID().uuidString, isDirectory: true)
@@ -47,6 +49,8 @@ private struct ViewUsageClock: Clock {
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = host
         defer { window.orderOut(nil) }
+        #expect(!window.isVisible)
+        TestUIEnvironment.expectNoVisibleWindow()
         host.layoutSubtreeIfNeeded()
         #expect(!model.usageEnabled)
 
@@ -61,6 +65,7 @@ private struct ViewUsageClock: Clock {
             host.cacheDisplay(in: host.bounds, to: rep)
             #expect(rep.pixelsWide > 0 && rep.pixelsHigh > 0)
         }
+        TestUIEnvironment.expectNoVisibleWindow()
         model.disableUsage()
     }
 }

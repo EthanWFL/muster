@@ -5,6 +5,8 @@ import MusterCore
 @testable import Muster
 
 @Suite @MainActor struct WheelConfigurationTests {
+    init() { TestUIEnvironment.isolate() }
+
     @Test func clipboardOptInPrivacyDeduplicationLimitAndRestoration() throws {
         let board = NSPasteboard.withUniqueName()
         let suite = UUID().uuidString
@@ -38,6 +40,7 @@ import MusterCore
         let defaults = try #require(UserDefaults(suiteName: suite))
         let model = PanelModel(projectDefaults: defaults)
         let wheel = ProjectWheelController(projects: model.projects, defaults: defaults, board: board)
+        let recorder = TestUIEnvironment.configure(wheel)
         let prefs = wheel.preferences
         defer {
             if wheel.isVisible { wheel.toggle() }
@@ -83,6 +86,7 @@ import MusterCore
         #expect(prefs.clipSnapshot == ["fresh"])
         prefs.setRecording(false)
         #expect(prefs.clips.isEmpty && prefs.clipSnapshot.isEmpty && !prefs.restore("fresh"))
+        _ = recorder
     }
 
     @Test func clipboardPreviewClassifiesLocalSamplesWithoutExecutingThem() {
@@ -145,10 +149,16 @@ import MusterCore
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = PanelModel(projectDefaults: defaults)
         let wheel = model.projects.wheel
+        TestUIEnvironment.configure(wheel)
+        var opened: [String] = []
+        wheel.opener = ExternalOpener(applicationURL: { _ in nil }, openURL: { opened.append($0.path); return true },
+                                      openWithApplication: { _, _, _ in Issue.record("Unexpected application open") })
         let missing = FileManager.default.temporaryDirectory.appendingPathComponent(suite).path
         wheel.open(WheelProject(id: missing, name: "Missing"))
         #expect(wheel.noticeIsError && wheel.shakeRequest != nil && wheel.blinkRequest == nil)
         #expect(wheel.notice == L10n.t("Project folder unavailable: %@", missing))
+        #expect(opened.isEmpty)
+        TestUIEnvironment.expectNoVisibleWindow()
     }
 
     @Test func websiteAndModuleConfigurationSurviveRestart() throws {
@@ -231,37 +241,71 @@ import MusterCore
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let area = try #require(NSScreen.main).visibleFrame
-        let center = CGPoint(x: area.midX, y: NSEvent.mouseLocation.y > area.midY ? area.midY - 100 : area.midY + 100)
+        let center = CGPoint(x: area.midX, y: area.midY + 100)
         defaults.set(NSStringFromPoint(center), forKey: "MusterProjectWheelCenter")
         let wheel = PanelModel(projectDefaults: defaults).projects.wheel
+        let recorder = TestUIEnvironment.configure(wheel)
         let existing = Set(NSApplication.shared.windows.map(ObjectIdentifier.init))
         wheel.toggle()
         defer { if wheel.isVisible { wheel.toggle() } }
-        let window = try #require(NSApp.windows.first {
-            !existing.contains(ObjectIdentifier($0)) && $0.isVisible && $0.frame.width == ProjectWheelController.hubSize
-        })
+        let window = try #require(TestUIEnvironment.window(MusterWindowID.wheelPanel, since: existing))
+        #expect(window.frame.width == ProjectWheelController.hubSize)
+        TestUIEnvironment.expectShown(window, recorder: recorder)
         let layer = try #require(window.contentView?.layer)
         let side = Int(ProjectWheelController.diameter)
         let context = try #require(CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
             bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
         let bytes = try #require(context.data).assumingMemoryBound(to: UInt8.self)
         func alpha(_ x: Int, _ y: Int) -> UInt8 { bytes[(y * side + x) * 4 + 3] }
-        wheel.hoverHub(true)
-        try await waitUntil("the expanded wheel reaches the presentation layer", interval: .milliseconds(8)) {
-            wheel.expanded && layer.presentation()?.bounds.width == ProjectWheelController.diameter
-        }
-        // The outgoing 48 pt stroke used to remain at the old origin during the fade.
-        // Sample its diagonal intersection in every corner until the outer ring is visible.
         let inset = Int(ProjectWheelController.hubSize / 6)
-        try await waitUntil("the outer ring appears with no displaced stroke", interval: .milliseconds(8)) {
-            guard let frame = layer.presentation() else { return false }
-            context.clear(frame.bounds)
-            frame.render(in: context)
-            for x in [inset, side - 1 - inset] {
-                for y in [inset, side - 1 - inset] { #expect(alpha(x, y) == 0) }
+        // 默认离屏模式关闭过渡动效，验证静态最终渲染；真窗口模式保留动画采样。
+        let previousReduceMotion = SettingsStore.shared.reduceMotion
+        if !TestUIEnvironment.allowsRealWindows { SettingsStore.shared.reduceMotion = .on }
+        defer {
+            if !TestUIEnvironment.allowsRealWindows { SettingsStore.shared.reduceMotion = previousReduceMotion }
+        }
+        wheel.hoverHub(true)
+        if TestUIEnvironment.allowsRealWindows {
+            try await waitUntil("the expanded wheel reaches the presentation layer", interval: .milliseconds(8)) {
+                wheel.expanded && layer.presentation()?.bounds.width == ProjectWheelController.diameter
             }
-            #expect(alpha(side / 2, side / 2) > 0)
-            return alpha(side / 2, inset) > 240
+            // The outgoing 48 pt stroke used to remain at the old origin during the fade.
+            // Sample its diagonal intersection in every corner until the outer ring is visible.
+            try await waitUntil("the outer ring appears with no displaced stroke", interval: .milliseconds(8)) {
+                guard let frame = layer.presentation() else { return false }
+                context.clear(frame.bounds)
+                frame.render(in: context)
+                for x in [inset, side - 1 - inset] {
+                    for y in [inset, side - 1 - inset] { #expect(alpha(x, y) == 0) }
+                }
+                #expect(alpha(side / 2, side / 2) > 0)
+                return alpha(side / 2, inset) > 240
+            }
+        } else {
+            // 默认离屏模式不依赖窗口服务器动画，直接渲染最终视图验证无错位描边。
+            try await waitUntil("the expanded wheel lays out offscreen") {
+                wheel.expanded && window.frame.width == ProjectWheelController.diameter
+            }
+            let view = try #require(window.contentView)
+            #expect(Int(view.bounds.width) == side && Int(view.bounds.height) == side)
+            view.layoutSubtreeIfNeeded()
+            view.displayIfNeeded()
+            let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: rep)
+            func alphaAt(_ fx: CGFloat, _ fy: CGFloat) -> CGFloat {
+                let x = min(rep.pixelsWide - 1, max(0, Int((fx * CGFloat(rep.pixelsWide - 1)).rounded())))
+                let y = min(rep.pixelsHigh - 1, max(0, Int((fy * CGFloat(rep.pixelsHigh - 1)).rounded())))
+                return rep.colorAt(x: x, y: y)?.alphaComponent ?? 0
+            }
+            let edge = CGFloat(inset) / CGFloat(side)
+            for (fx, fy) in [(edge, edge), (1 - edge, edge), (edge, 1 - edge), (1 - edge, 1 - edge)] {
+                #expect(alphaAt(fx, fy) == 0)
+            }
+            #expect(alphaAt(0.5, 0.5) > 0)
+            for (fx, fy) in [(0.5, edge), (0.5, 1 - edge), (edge, 0.5), (1 - edge, 0.5)] {
+                #expect(alphaAt(fx, fy) > 0.9)
+            }
+            TestUIEnvironment.expectNoVisibleWindow()
         }
     }
 
@@ -271,21 +315,24 @@ import MusterCore
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = PanelModel(projectDefaults: defaults)
         let wheel = model.projects.wheel
+        let recorder = TestUIEnvironment.configure(wheel)
         let existing = Set(NSApplication.shared.windows.map(ObjectIdentifier.init))
         wheel.toggle()
         defer { if wheel.isVisible { wheel.toggle() } }
         wheel.enteredHub()
-        let disk = try #require(NSApplication.shared.windows.first { !existing.contains(ObjectIdentifier($0)) && $0.isVisible && $0.frame.width == ProjectWheelController.diameter })
+        let disk = try #require(TestUIEnvironment.window(MusterWindowID.wheelPanel, since: existing))
+        #expect(disk.frame.width == ProjectWheelController.diameter)
         let frame = disk.frame
         wheel.activateModule(.projects)
-        let popup = try #require(NSApplication.shared.windows.first {
-            guard let host = $0.contentView as? NSHostingView<WheelFlyout> else { return false }
-            return $0.isVisible && host.rootView.wheel === wheel && host.rootView.module == .projects
-        })
+        let popup = try #require(TestUIEnvironment.window(MusterWindowID.wheelFlyout, since: existing))
+        let host = try #require(popup.contentView as? NSHostingView<WheelFlyout>)
+        #expect(host.rootView.wheel === wheel && host.rootView.module == .projects)
         #expect(disk.frame == frame)
         #expect(!popup.frame.intersects(frame.insetBy(dx: 1, dy: 1)))
+        TestUIEnvironment.expectShown(popup, recorder: recorder)
         wheel.collapse()
-        #expect(!popup.isVisible)
+        TestUIEnvironment.expectHidden(popup, recorder: recorder)
+        TestUIEnvironment.expectNoVisibleWindow()
     }
 
     @Test func projectListFitsNearScreenEdgeWithoutGrowingWheel() async throws {
@@ -303,20 +350,22 @@ import MusterCore
         let area = try #require(NSScreen.main).visibleFrame
         defaults.set(NSStringFromPoint(CGPoint(x: area.maxX - 1, y: area.maxY - 1)), forKey: "MusterProjectWheelCenter")
         let wheel = model.projects.wheel
+        let recorder = TestUIEnvironment.configure(wheel)
         let existing = Set(NSApplication.shared.windows.map(ObjectIdentifier.init))
         wheel.toggle()
         defer { if wheel.isVisible { wheel.toggle() } }
         wheel.enteredHub()
-        let disk = try #require(NSApplication.shared.windows.first { !existing.contains(ObjectIdentifier($0)) && $0.isVisible && $0.frame.width == ProjectWheelController.diameter })
+        let disk = try #require(TestUIEnvironment.window(MusterWindowID.wheelPanel, since: existing))
         wheel.activateModule(.projects)
         #expect(wheel.visibleEntries.map(\.id) == [folder.path])
         #expect(disk.frame.width == ProjectWheelController.diameter)
-        let popup = try #require(NSApplication.shared.windows.first {
-            guard let host = $0.contentView as? NSHostingView<WheelFlyout> else { return false }
-            return $0.isVisible && host.rootView.wheel === wheel && host.rootView.module == .projects
-        })
+        let popup = try #require(TestUIEnvironment.window(MusterWindowID.wheelFlyout, since: existing))
+        let host = try #require(popup.contentView as? NSHostingView<WheelFlyout>)
+        #expect(host.rootView.wheel === wheel && host.rootView.module == .projects)
         #expect(area.contains(popup.frame))
         #expect(!popup.frame.intersects(disk.frame.insetBy(dx: 1, dy: 1)))
+        TestUIEnvironment.expectShown(popup, recorder: recorder)
+        TestUIEnvironment.expectNoVisibleWindow()
     }
 
     @Test func wheelAnchorsRememberTheirSectionIndependentlyOfSettings() {
@@ -338,6 +387,7 @@ import MusterCore
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = PanelModel(projectDefaults: defaults)
         let wheel = model.projects.wheel
+        TestUIEnvironment.configure(wheel)
         wheel.onOpenPage = { page, section in
             if let section { model.showWheelSection(section) } else { model.managementPage = page }
         }
@@ -384,16 +434,19 @@ extension WheelConfigurationTests {
     @Test func hoverHighlightsBeforeOpeningAndClearsOnExit() async throws {
         let model = PanelModel()
         let wheel = model.projects.wheel
+        let recorder = TestUIEnvironment.configure(wheel)
+        wheel.pointerLocation = { CGPoint(x: -100_000, y: -100_000) }
         wheel.toggle()
         defer { if wheel.isVisible { wheel.toggle() } }
         wheel.enteredHub()
-        let mouse = NSEvent.mouseLocation
-        let point = CGPoint(x: mouse.x + 10, y: mouse.y)
+        let point = CGPoint(x: 10, y: 0)
         wheel.hoverModule(.projects, at: point)
         #expect(wheel.hoveredModule == .projects && wheel.activeModule == nil)
         wheel.hoverModule(nil)
         try await Task.sleep(for: .milliseconds(180))
         #expect(wheel.hoveredModule == nil && wheel.activeModule == nil)
+        TestUIEnvironment.expectNoVisibleWindow()
+        _ = recorder
     }
 
     @Test func pointerTrajectoryFollowsListAfterScreenEdgePlacement() {
@@ -415,6 +468,10 @@ extension WheelConfigurationTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = PanelModel(projectDefaults: defaults)
         let wheel = model.projects.wheel
+        let recorder = TestUIEnvironment.configure(wheel)
+        let area = try #require(NSScreen.main).visibleFrame
+        wheel.pointerLocation = { CGPoint(x: area.minX + 10, y: area.minY + 10) }
+        let previous = Set(NSApplication.shared.windows.map(ObjectIdentifier.init))
         wheel.toggle()
         defer { if wheel.isVisible { wheel.toggle() } }
         wheel.enteredHub()
@@ -435,10 +492,13 @@ extension WheelConfigurationTests {
         #expect(!wheel.expanded && !wheel.pinned)
         wheel.toggleExpanded()
         #expect(wheel.expanded && wheel.pinned)
-        let panel = try #require(NSApp.windows.first { $0.isVisible && $0.canBecomeKey && $0.frame.width == ProjectWheelController.diameter && $0 is NSPanel })
+        let panel = try #require(TestUIEnvironment.window(MusterWindowID.wheelPanel, since: previous))
+        #expect(panel.canBecomeKey && panel.frame.width == ProjectWheelController.diameter)
         let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
         panel.sendEvent(escape)
         #expect(!wheel.expanded && !wheel.pinned)
+        if let recorder { #expect(recorder.count(.makeKey, for: panel) >= 2) }
+        TestUIEnvironment.expectNoVisibleWindow()
     }
 
     @Test func displacedHubKeepsOriginalClickUntilPointerMoves() async throws {
@@ -450,25 +510,35 @@ extension WheelConfigurationTests {
         defaults.set(NSStringFromPoint(point), forKey: "MusterProjectWheelCenter")
         let model = PanelModel(projectDefaults: defaults)
         let wheel = model.projects.wheel
+        let recorder = TestUIEnvironment.configure(wheel)
+        wheel.pointerLocation = { point }
         let previous = Set(NSApplication.shared.windows.map(ObjectIdentifier.init))
         wheel.toggle()
         defer { if wheel.isVisible { wheel.toggle() } }
         wheel.enteredHub(at: point)
         wheel.hoverModule(.websites, at: point)
         #expect(wheel.hoveredModule == nil)
-        // Deliver the actual click to SwiftUI without moving the system pointer.
-        let window = try #require(NSApp.windows.first {
-            !previous.contains(ObjectIdentifier($0)) && $0.isVisible && $0.frame.width == ProjectWheelController.diameter
-        })
-        window.contentView?.layoutSubtreeIfNeeded()
-        for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
-            let event = try #require(NSEvent.mouseEvent(with: type, location: window.convertPoint(fromScreen: point),
-                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
-            window.sendEvent(event)
+        let window = try #require(TestUIEnvironment.window(MusterWindowID.wheelPanel, since: previous))
+        #expect(window.frame.width == ProjectWheelController.diameter)
+        TestUIEnvironment.expectShown(window, recorder: recorder)
+        if TestUIEnvironment.allowsRealWindows {
+            // Deliver the actual click to SwiftUI without moving the system pointer.
+            window.contentView?.layoutSubtreeIfNeeded()
+            for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
+                let event = try #require(NSEvent.mouseEvent(with: type, location: window.convertPoint(fromScreen: point),
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+                window.sendEvent(event)
+            }
+        } else {
+            // 默认离屏模式不向窗口服务器派发鼠标事件，直接验证同一套点击判定。
+            window.contentView?.layoutSubtreeIfNeeded()
+            wheel.dragChanged()
+            wheel.dragEnded()
         }
         try await waitUntil("stationary click pins the resized wheel") { wheel.pinned }
         #expect(wheel.activeModule == nil)
+        TestUIEnvironment.expectNoVisibleWindow()
         wheel.tapRing(.websites, at: CGPoint(x: point.x + 10, y: point.y))
         #expect(wheel.activeModule == .websites)
         wheel.collapse()
@@ -492,27 +562,28 @@ extension WheelConfigurationTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let screen = try #require(NSScreen.main).visibleFrame
-        let targetY = NSEvent.mouseLocation.y > screen.midY ? screen.minY + 80 : screen.midY
-        let anchor = CGPoint(x: screen.maxX - 60, y: targetY)
+        let anchor = CGPoint(x: screen.maxX - 60, y: screen.midY)
         defaults.set(NSStringFromPoint(anchor), forKey: "MusterProjectWheelCenter")
         let model = PanelModel(projectDefaults: defaults)
         let wheel = model.projects.wheel
+        let recorder = TestUIEnvironment.configure(wheel)
+        wheel.pointerLocation = { CGPoint(x: screen.minX + 10, y: screen.minY + 10) }
         for i in 0..<6 { _ = wheel.preferences.addWebsite("https://site\(i).example.org") }
         let previous = Set(NSApp.windows.map(ObjectIdentifier.init))
         wheel.toggle()
         defer { if wheel.isVisible { wheel.toggle() } }
         wheel.toggleExpanded()
         wheel.activateModule(.websites)
-        let popup = try #require(NSApp.windows.first { window in
-            guard let host = window.contentView as? NSHostingView<WheelFlyout> else { return false }
-            return host.rootView.wheel === wheel && window.isVisible
-        })
-        let disk = try #require(NSApp.windows.first {
-            !previous.contains(ObjectIdentifier($0)) && $0.isVisible && $0 is NSPanel && $0.frame.width == ProjectWheelController.diameter
-        }).frame
-        #expect(popup.frame.minY >= disk.maxY - 1)
+        let popupWindow = try #require(TestUIEnvironment.window(MusterWindowID.wheelFlyout, since: previous))
+        let popupHost = try #require(popupWindow.contentView as? NSHostingView<WheelFlyout>)
+        #expect(popupHost.rootView.wheel === wheel && popupHost.rootView.module == .websites)
+        let popup = popupWindow.frame
+        TestUIEnvironment.expectShown(popupWindow, recorder: recorder)
+        let disk = try #require(TestUIEnvironment.window(MusterWindowID.wheelPanel, since: previous)).frame
+        #expect(disk.width == ProjectWheelController.diameter)
+        #expect(popup.minY >= disk.maxY - 1)
         let origin = CGPoint(x: disk.midX + 41, y: disk.midY)
-        let end = CGPoint(x: popup.frame.midX, y: popup.frame.minY + 18)
+        let end = CGPoint(x: popup.midX, y: popup.minY + 18)
         let points = (0...200).compactMap { index -> CGPoint? in
             let t = CGFloat(index) / 200
             let p = CGPoint(x: origin.x + t * (end.x - origin.x), y: origin.y + t * (end.y - origin.y))
@@ -539,6 +610,7 @@ extension WheelConfigurationTests {
         }
         #expect(wheel.activeModule == .projects)
         #expect(wheel.pinned)
+        TestUIEnvironment.expectNoVisibleWindow()
     }
 
     @Test func wakeRepositionsVisibleHubWithoutOverwritingItsSavedAnchor() throws {
@@ -550,15 +622,20 @@ extension WheelConfigurationTests {
         defaults.set(NSStringFromPoint(start), forKey: "MusterProjectWheelCenter")
         let model = PanelModel(projectDefaults: defaults)
         let wheel = model.projects.wheel
+        let recorder = TestUIEnvironment.configure(wheel)
+        wheel.pointerLocation = { CGPoint(x: area.maxX - 10, y: area.maxY - 10) }
         let previous = Set(NSApplication.shared.windows.map(ObjectIdentifier.init))
         wheel.toggle()
         defer { if wheel.isVisible { wheel.toggle() } }
-        let panel = try #require(NSApp.windows.first { $0.isVisible && !previous.contains(ObjectIdentifier($0)) && $0.frame.width == 48 })
+        let panel = try #require(TestUIEnvironment.window(MusterWindowID.wheelPanel, since: previous))
+        #expect(panel.frame.width == ProjectWheelController.hubSize)
+        TestUIEnvironment.expectShown(panel, recorder: recorder)
         let destination = CGPoint(x: area.minX + 2, y: area.midY)
         defaults.set(NSStringFromPoint(destination), forKey: "MusterProjectWheelCenter")
-        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
+        wheel.workspaceNotifications.post(name: NSWorkspace.didWakeNotification, object: nil)
         #expect(panel.frame.minX == area.minX && area.contains(panel.frame))
         #expect(defaults.string(forKey: "MusterProjectWheelCenter") == NSStringFromPoint(destination))
+        TestUIEnvironment.expectNoVisibleWindow()
     }
 
     @Test func resettingWheelPositionClearsTheSavedAnchor() throws {
@@ -567,7 +644,61 @@ extension WheelConfigurationTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(NSStringFromPoint(NSPoint(x: 10, y: 10)), forKey: "MusterProjectWheelCenter")
         let model = PanelModel(projectDefaults: defaults)
-        model.projects.wheel.resetPosition()
+        let wheel = model.projects.wheel
+        TestUIEnvironment.configure(wheel)
+        let area = try #require(NSScreen.main).visibleFrame
+        wheel.pointerLocation = { CGPoint(x: area.midX, y: area.midY) }
+        wheel.resetPosition()
         #expect(defaults.object(forKey: "MusterProjectWheelCenter") == nil)
+        TestUIEnvironment.expectNoVisibleWindow()
+    }
+
+    @Test func defaultOffscreenPresentationNeverShowsOrActivatesAndUsesInjectedOpener() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        TestUIEnvironment.expectNoVisibleWindow()
+        let area = try #require(NSScreen.main).visibleFrame
+        let model = PanelModel(projectDefaults: defaults)
+        let wheel = model.projects.wheel
+        let recorder = TestUIEnvironment.configure(wheel)
+        wheel.pointerLocation = { CGPoint(x: area.minX + 20, y: area.minY + 20) }
+        var opened: [String] = []
+        wheel.opener = ExternalOpener(
+            applicationURL: { _ in nil },
+            openURL: { opened.append($0.path); return true },
+            openWithApplication: { _, _, _ in Issue.record("Unexpected application open") })
+        let previous = Set(NSApplication.shared.windows.map(ObjectIdentifier.init))
+        wheel.toggle()
+        defer { if wheel.isVisible { wheel.toggle() } }
+        let panel = try #require(TestUIEnvironment.window(MusterWindowID.wheelPanel, since: previous))
+        TestUIEnvironment.expectShown(panel, recorder: recorder)
+        wheel.enteredHub(at: CGPoint(x: area.midX, y: area.midY))
+        wheel.activateModule(.projects)
+        let flyout = try #require(TestUIEnvironment.window(MusterWindowID.wheelFlyout, since: previous))
+        TestUIEnvironment.expectShown(flyout, recorder: recorder)
+        if !TestUIEnvironment.allowsRealWindows {
+            #expect(recorder?.isPresented(flyout) == true && recorder?.activationRequests == 0)
+            #expect(!flyout.isVisible)
+        }
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent(suite).path
+        wheel.open(WheelProject(id: missing, name: "Missing"))
+        TestUIEnvironment.expectHidden(flyout, recorder: recorder)
+        let notice = try #require(TestUIEnvironment.window(MusterWindowID.wheelNotice, since: previous))
+        TestUIEnvironment.expectShown(notice, recorder: recorder)
+        if !TestUIEnvironment.allowsRealWindows {
+            #expect(recorder?.isPresented(panel) == true && recorder?.isPresented(notice) == true)
+            #expect(recorder?.count(.makeKey, for: panel) == 0)
+            #expect(!panel.isVisible && !panel.isKeyWindow && !notice.isVisible)
+        }
+        #expect(opened.isEmpty)
+
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite + "-project")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        wheel.open(WheelProject(id: folder.path, name: "Project"))
+        try await waitUntil("injected opener receives the project folder") { opened == [folder.path] }
+        #expect(opened == [folder.path])
+        TestUIEnvironment.expectNoVisibleWindow()
     }
 }

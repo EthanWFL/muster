@@ -167,6 +167,16 @@ enum WheelModule: String, CaseIterable, Identifiable {
         defaults.set(order, forKey: "WheelProjectOrder")
     }
 
+    func moveProject(_ id: String, to target: String) {
+        guard id != target, let from = projectOrder.firstIndex(of: id),
+              let to = projectOrder.firstIndex(of: target) else { return }
+        var order = projectOrder
+        order.remove(at: from)
+        order.insert(id, at: min(to, order.count))
+        projectOrder = order
+        defaults.set(order, forKey: "WheelProjectOrder")
+    }
+
     func rank(of id: String) -> Int? { projectOrder.firstIndex(of: id) }
 
     func setProjectOpener(_ id: String) {
@@ -252,7 +262,7 @@ enum WheelModule: String, CaseIterable, Identifiable {
 }
 
 enum WheelSettingsSection: CaseIterable {
-    case inner, projects, websites, clipboard
+    case inner, projects, websites, clipboard, summon
 
     var title: String {
         switch self {
@@ -260,6 +270,7 @@ enum WheelSettingsSection: CaseIterable {
         case .projects: L10n.t("Quick projects")
         case .websites: L10n.t("Favorite websites")
         case .clipboard: L10n.t("Clipboard history")
+        case .summon: L10n.t("Temporary summon")
         }
     }
 
@@ -269,6 +280,7 @@ enum WheelSettingsSection: CaseIterable {
         case .projects: WheelModule.projects.symbol
         case .websites: WheelModule.websites.symbol
         case .clipboard: WheelModule.clipboard.symbol
+        case .summon: "keyboard"
         }
     }
 }
@@ -320,6 +332,9 @@ struct WheelConfigurationView: View {
                 Text(L10n.t("Choose which entries appear in the inner ring.")).font(T.small).foregroundStyle(T.muted)
             } else if section == .projects {
                 Text(L10n.t("Choose up to six projects to open from the project menu.")).font(T.small).foregroundStyle(T.muted)
+            } else if section == .summon {
+                Text(L10n.t("Temporary wheel opens at the pointer and restores its docked position when dismissed."))
+                    .font(T.small).foregroundStyle(T.muted)
             }
             Card {
                 switch section {
@@ -349,6 +364,8 @@ struct WheelConfigurationView: View {
                     Button(L10n.t("Clear clipboard history")) { preferences.clear() }
                         .buttonStyle(PillButtonStyle(kind: .secondary)).disabled(preferences.clips.isEmpty)
                         .frame(maxWidth: .infinity, alignment: .trailing).padding(T.s2)
+                case .summon:
+                    WheelSummonSettingsView(store: SettingsStore.shared)
                 }
             }
         }

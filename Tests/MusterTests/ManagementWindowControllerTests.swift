@@ -4,6 +4,8 @@ import MusterCore
 @testable import Muster
 
 @Suite(.serialized) @MainActor struct ManagementWindowControllerTests {
+    init() { TestUIEnvironment.isolate() }
+
     @Test func reopeningWindowReplaysTitlebarMark() async throws {
         let fixture = WindowFixture()
         let previous = SettingsStore.shared.reduceMotion
@@ -11,7 +13,9 @@ import MusterCore
         SettingsStore.shared.reduceMotion = .off
         for _ in 0..<2 {
             fixture.controller.open()
-            let view = try #require(fixture.controller.window?.titlebarAccessoryViewControllers.first?.view)
+            let openedWindow = try #require(fixture.controller.window)
+            TestUIEnvironment.expectShown(openedWindow, recorder: fixture.recorder)
+            let view = try #require(openedWindow.titlebarAccessoryViewControllers.first?.view)
             var samples = Set<Data>()
             try await waitUntil("the titlebar mark animates",
                                 timeout: .milliseconds(700),
@@ -25,8 +29,12 @@ import MusterCore
             }
             #expect(samples.count >= 3)
             fixture.controller.close()
-            try await waitUntil("the management window closes") { fixture.controller.window?.isVisible == false }
+            try await waitUntil("the management window closes") {
+                fixture.controller.window?.contentViewController == nil && fixture.controller.window?.isVisible == false
+            }
+            TestUIEnvironment.expectHidden(openedWindow, recorder: fixture.recorder)
         }
+        TestUIEnvironment.expectNoVisibleWindow()
     }
 
     @Test func reopeningPreservesUserFrameAndMinimumSize() async throws {
@@ -42,7 +50,7 @@ import MusterCore
         #expect(window.frame == userFrame)
 
         for _ in 0..<3 {
-            window.performClose(nil)
+            closeWindow(window, controller)
             #expect(window.contentViewController == nil)
             controller.open()
             try await waitUntil("the reopened window keeps the saved frame", observing: { "frame: \(window.frame)" }) {
@@ -69,7 +77,7 @@ import MusterCore
         controller.open()
         let window = try #require(controller.window)
         window.setFrameAutosaveName("")
-        window.performClose(nil)
+        closeWindow(window, controller)
         // Simulate the invalid frame left by a previous app version.
         window.setFrame(NSRect(x: 300, y: 500, width: 420, height: 92), display: false)
         controller.open()
@@ -94,7 +102,7 @@ import MusterCore
         // Native toolbar/safe-area insets may add a few points to the effective minimum.
         compact.size = window.minSize
         window.setFrame(compact, display: false)
-        window.performClose(nil)
+        closeWindow(window, fixture.controller)
         fixture.controller.open()
         try await waitUntil("the compact frame survives reopening", observing: { "frame: \(window.frame)" }) {
             window.frame == compact
@@ -204,19 +212,44 @@ import MusterCore
         let savedFrame = window.frame
         window.saveFrame(usingName: "MusterManagementWindow")
         window.setFrameAutosaveName("")
-        window.performClose(nil)
+        closeWindow(window, fixture.controller)
 
-        let restored = ManagementWindowController(model: fixture.model)
+        let restored = ManagementWindowController(model: fixture.model, presentation: fixture.presentation)
         defer {
             restored.window?.setFrameAutosaveName("")
             restored.close()
         }
         restored.open()
+        if let window = restored.window { TestUIEnvironment.expectShown(window, recorder: fixture.recorder) }
         try await waitUntil("the restored window uses the saved frame",
                             observing: { "frame: \(String(describing: restored.window?.frame))" }) {
             restored.window?.frame == savedFrame
         }
         #expect(restored.window?.frame == savedFrame)
+        TestUIEnvironment.expectNoVisibleWindow()
+    }
+
+    @MainActor private func closeWindow(_ window: NSWindow, _ controller: ManagementWindowController) {
+        if TestUIEnvironment.allowsRealWindows { window.performClose(nil) }
+        else { controller.close() }
+    }
+
+    @Test func offscreenPresentationNeverShowsOrActivates() throws {
+        let fixture = WindowFixture()
+        defer { fixture.cleanup() }
+        fixture.controller.open()
+        let window = try #require(fixture.controller.window)
+        #expect(window.identifier == MusterWindowID.managementWindow)
+        TestUIEnvironment.expectShown(window, recorder: fixture.recorder)
+        if !TestUIEnvironment.allowsRealWindows {
+            #expect(fixture.recorder?.activationRequests == 1)
+            #expect(!window.isVisible && !window.isKeyWindow)
+            #expect(NSApplication.shared.activationPolicy() == .prohibited)
+            #expect(!NSApplication.shared.isActive)
+            TestUIEnvironment.expectNoVisibleWindow()
+        }
+        fixture.controller.close()
+        TestUIEnvironment.expectHidden(window, recorder: fixture.recorder)
     }
 }
 
@@ -233,6 +266,8 @@ import MusterCore
     private let activationPolicy: NSApplication.ActivationPolicy
     let model: PanelModel
     let controller: ManagementWindowController
+    let recorder: OffscreenWindowPresentation?
+    let presentation: WindowPresentation
 
     init() {
         let app = NSApplication.shared
@@ -255,7 +290,10 @@ import MusterCore
             skillsModel: SkillsModel(library: SkillLibrary(root: root.appendingPathComponent("skills")), targets: []),
             detectInstalledAgents: { [] }, settingsStore: SettingsStore(defaults: defaults))
         model.tab = .sessions
-        controller = ManagementWindowController(model: model)
+        let recorder = TestUIEnvironment.makeRecorder()
+        self.recorder = recorder
+        presentation = recorder?.presentation ?? .desktop
+        controller = ManagementWindowController(model: model, presentation: presentation)
     }
 
     func cleanup() {

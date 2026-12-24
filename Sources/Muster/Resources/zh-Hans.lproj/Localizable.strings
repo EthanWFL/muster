@@ -859,3 +859,17 @@
 "%@ (limited)" = "%@（有限）";
 
 "No recorded calls in 30 days · limited data" = "近 30 天暂无使用记录 · 有限覆盖";
+
+"Enable temporary summon shortcut" = "启用临时唤起快捷键";
+"Middle mouse button" = "鼠标中键";
+"Mouse buttons need Input Monitoring or Accessibility permission; until granted only the shortcut works." = "鼠标按键需要输入监控或辅助功能权限；未授权时仅快捷键可用。";
+"Open" = "打开";
+"Press a shortcut with ⌘/⌥/⌃/⇧; Esc cancels." = "按下包含 ⌘/⌥/⌃/⇧ 的快捷键；Esc 取消。";
+"Press keys…" = "请按键…";
+"Record shortcut" = "录制快捷键";
+"Remove from quick list" = "移出快捷列表";
+"Shortcut" = "快捷键";
+"Side mouse buttons" = "鼠标侧键";
+"Temporary summon" = "临时唤起";
+"Temporary wheel opens at the pointer and restores its docked position when dismissed." = "临时轮盘在指针位置打开，收起后恢复原来的停靠位置和显示状态。";
+"This shortcut is already used for the quick panel." = "该快捷键已被快捷面板使用。";

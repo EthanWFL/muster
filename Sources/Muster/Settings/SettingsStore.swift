@@ -44,6 +44,27 @@ final class SettingsStore: ObservableObject {
         didSet { defaults.set(hotKeyEnabled, forKey: Self.hotKeyKey) }
     }
 
+    /// 桌面轮盘临时唤起：默认全部关闭，避免默认劫持系统或已有快捷键。
+    @Published var wheelSummonEnabled: Bool {
+        didSet { defaults.set(wheelSummonEnabled, forKey: Self.wheelSummonEnabledKey) }
+    }
+
+    @Published var wheelSummonShortcut: KeyShortcut {
+        didSet {
+            defaults.set("\(wheelSummonShortcut.keyCode):\(wheelSummonShortcut.modifiers)", forKey: Self.wheelSummonShortcutKey)
+        }
+    }
+
+    @Published var wheelSummonMiddleButtonEnabled: Bool {
+        didSet { defaults.set(wheelSummonMiddleButtonEnabled, forKey: Self.wheelSummonMiddleKey) }
+    }
+
+    @Published var wheelSummonSideButtonEnabled: Bool {
+        didSet { defaults.set(wheelSummonSideButtonEnabled, forKey: Self.wheelSummonSideKey) }
+    }
+
+    @Published var wheelSummonError: String?
+
     @Published var notificationsEnabled: Bool {
         didSet { defaults.set(notificationsEnabled, forKey: Self.notificationsKey) }
     }
@@ -71,6 +92,10 @@ final class SettingsStore: ObservableObject {
     private static let feishuKey = "MusterFeishuWebhook"
     private static let managedAgentsKey = "MusterManagedAgentIDs"
     private static let chatModelKey = "MusterChatModelID"
+    private static let wheelSummonEnabledKey = "MusterWheelSummonEnabled"
+    private static let wheelSummonShortcutKey = "MusterWheelSummonShortcut"
+    private static let wheelSummonMiddleKey = "MusterWheelSummonMiddleButton"
+    private static let wheelSummonSideKey = "MusterWheelSummonSideButton"
     private let defaults: UserDefaults
     private var applyingLoginStatus = false
 
@@ -82,6 +107,19 @@ final class SettingsStore: ObservableObject {
         language = L10n.Language(rawValue: defaults.string(forKey: L10n.languageKey) ?? "") ?? .system
         launchAtLogin = SMAppService.mainApp.status == .enabled
         hotKeyEnabled = defaults.object(forKey: Self.hotKeyKey) as? Bool ?? true
+        wheelSummonEnabled = defaults.object(forKey: Self.wheelSummonEnabledKey) as? Bool ?? false
+        if let raw = defaults.string(forKey: Self.wheelSummonShortcutKey) {
+            let parts = raw.split(separator: ":", omittingEmptySubsequences: false)
+            if parts.count == 2, let key = UInt32(parts[0]), let modifiers = UInt32(parts[1]) {
+                wheelSummonShortcut = KeyShortcut(keyCode: key, modifiers: modifiers)
+            } else {
+                wheelSummonShortcut = .defaultSummon
+            }
+        } else {
+            wheelSummonShortcut = .defaultSummon
+        }
+        wheelSummonMiddleButtonEnabled = defaults.object(forKey: Self.wheelSummonMiddleKey) as? Bool ?? false
+        wheelSummonSideButtonEnabled = defaults.object(forKey: Self.wheelSummonSideKey) as? Bool ?? false
         notificationsEnabled = defaults.object(forKey: Self.notificationsKey) as? Bool ?? true
         comfortableLayout = defaults.bool(forKey: "MusterComfortableLayout")
         feishuWebhook = defaults.string(forKey: Self.feishuKey) ?? ""
