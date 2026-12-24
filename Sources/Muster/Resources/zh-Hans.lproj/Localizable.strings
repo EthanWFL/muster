@@ -826,3 +826,36 @@
 ", " = "、";
 "Confirm force quit" = "确认强制结束";
 "Choose Agents in Settings" = "在设置中选择 Agent";
+
+"Auto-hide at screen edges" = "贴边自动隐藏";
+"Collapse the panda to a small tab when it rests against the left or right screen edge, and restore it when the pointer approaches." = "熊猫停在左右屏幕边缘且收起时，只保留一个小入口；指针靠近后恢复熊猫。";
+
+"Skill usage statistics are off. Turning them on reads only structured local skill call/expand events from Claude Code, Codex and Pi in the managed Agents; prompts, bodies, secrets and raw logs are never stored or uploaded." = "技能使用统计未开启。开启后仅在本机读取管理范围内 Claude Code、Codex、Pi 的结构化技能调用或展开事件；不保存或上传提示词、正文、密钥和原始日志。";
+"Enable usage statistics" = "开启使用统计";
+"Usage sources: %@" = "数据源：%@";
+"Usage data is incomplete; refresh to try again." = "使用数据不完整，可刷新重试。";
+"Scanning usage…" = "正在扫描使用记录…";
+"Usage records are unavailable in the current scope." = "当前管理范围内没有可用的使用记录。";
+"Usage scan failed." = "使用记录扫描失败。";
+"Some recorded calls do not match a skill in this library." = "部分已记录调用未匹配到当前技能库中的技能。";
+"Only structured local call/expand records are counted; installations, deployments and document reads are not calls." = "只统计本地结构化调用或展开记录；安装、部署和读取文档不算调用。";
+"Usage order" = "使用记录排序";
+"Refresh usage" = "刷新使用记录";
+"Turn off usage statistics" = "关闭使用统计";
+"none in the current scope" = "当前管理范围内没有";
+"%@ (incomplete)" = "%@（不完整）";
+"%@ (unavailable)" = "%@（不可用）";
+"%@ (unsupported)" = "%@（不支持）";
+"Default order" = "默认排序";
+"Most used" = "使用最多";
+"Recently used" = "最近使用";
+"No usage records" = "暂无使用记录";
+"30-day calls: %d" = "近 30 天 %d 次";
+"Last used" = "最近使用";
+"Source" = "来源";
+"No recorded calls in 30 days · incomplete data" = "近 30 天暂无记录 · 数据不完整";
+"No recorded calls in 30 days" = "近 30 天暂无使用记录";
+
+"%@ (limited)" = "%@（有限）";
+
+"No recorded calls in 30 days · limited data" = "近 30 天暂无使用记录 · 有限覆盖";

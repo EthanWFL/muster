@@ -21,4 +21,6 @@ enum MenuBarIcon {
     }
 
     static let image = frames.last ?? NSImage(systemSymbolName: "circle", accessibilityDescription: nil)!
+    /// 闭眼休息时使用眨眼条中的闭眼帧；条带缺失时退回睁眼图标。
+    static let closedEyes = frames.count > 3 ? frames[3] : image
 }

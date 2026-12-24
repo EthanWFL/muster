@@ -59,6 +59,8 @@ enum WheelModule: String, CaseIterable, Identifiable {
     @Published private(set) var projectOrder: [String]
     @Published private(set) var projectOpener: String
     @Published private(set) var websiteOpener: String
+    /// 贴边收起时只留小入口，默认保持原来的常驻显示。
+    @Published private(set) var edgeAutoHide: Bool
     @Published private(set) var clips: [String] = []
     @Published private(set) var recording: Bool
     private(set) var clipSnapshot: [String] = []
@@ -75,6 +77,7 @@ enum WheelModule: String, CaseIterable, Identifiable {
         projectOrder = defaults.stringArray(forKey: "WheelProjectOrder") ?? []
         projectOpener = defaults.string(forKey: "WheelProjectOpener") ?? ""
         websiteOpener = defaults.string(forKey: "WheelWebsiteOpener") ?? ""
+        edgeAutoHide = defaults.bool(forKey: "WheelEdgeAutoHide")
         recording = defaults.bool(forKey: "WheelClipboardEnabled")
         updateTimer()
     }
@@ -174,6 +177,11 @@ enum WheelModule: String, CaseIterable, Identifiable {
     func setWebsiteOpener(_ id: String) {
         websiteOpener = id
         defaults.set(id, forKey: "WheelWebsiteOpener")
+    }
+
+    func setEdgeAutoHide(_ enabled: Bool) {
+        edgeAutoHide = enabled
+        defaults.set(enabled, forKey: "WheelEdgeAutoHide")
     }
 
     static func installed(_ choices: [AppChoice]) -> [AppChoice] {
@@ -316,6 +324,13 @@ struct WheelConfigurationView: View {
             Card {
                 switch section {
                 case .inner:
+                    let autoHide = L10n.t("Auto-hide at screen edges")
+                    SettingsRow(label: autoHide,
+                                hint: L10n.t("Collapse the panda to a small tab when it rests against the left or right screen edge, and restore it when the pointer approaches.")) {
+                        MiniSwitch(isOn: Binding(get: { preferences.edgeAutoHide },
+                                                 set: preferences.setEdgeAutoHide), label: autoHide)
+                    }
+                    Hairline()
                     ForEach(WheelModule.allCases) { module in
                         if module != WheelModule.allCases.first { Hairline() }
                         SettingsRow(label: module.title) {

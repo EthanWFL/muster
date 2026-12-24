@@ -15,7 +15,7 @@ final class ProjectsModel: ObservableObject {
     @Published private(set) var searchFocusRequest = 0
     private var snapshot = ProjectSnapshot.empty
     private let store: ProjectStore
-    private let library: SessionLibraryModel
+    let library: SessionLibraryModel
     private let defaults: UserDefaults
     private var observation: AnyCancellable?
     private(set) var operationTask: Task<Void, Never>?

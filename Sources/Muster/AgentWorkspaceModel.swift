@@ -146,6 +146,7 @@ final class AgentWorkspaceModel: ObservableObject {
         instructions.restrictToAgents(ids)
         configuration.restrictToAgents(ids)
         skills.restrictToAgents(ids)
+        skills.restrictToManagedAgents(state.managedIDs)
         skills.restrictToDetectedAgents(Set(state.detected.map(\.id)))
         if state.hasDetected, agentID != "all", !state.managedIDs.contains(agentID) {
             agentID = "all"

@@ -19,8 +19,19 @@ final class SkillsModel: ObservableObject {
         let available = Set(deploymentTargets.map(\.id))
         return targets.filter { !available.contains($0.id) }
     }
+    enum SkillUsageFilter: String, CaseIterable {
+        case sourceOrder, mostUsed, recent, noRecords
+    }
+
     @Published var deploymentConflict: SkillDeploymentInspection?
-    @Published private(set) var snapshot = SkillLibrarySnapshot.empty
+    @Published private(set) var snapshot = SkillLibrarySnapshot.empty {
+        didSet { updateUsageReport() }
+    }
+    @Published private(set) var usageEnabled = false
+    @Published private(set) var usageReport = SkillUsageReport.empty
+    @Published private(set) var isScanningUsage = false
+    @Published private(set) var usageError = false
+    @Published var usageFilter: SkillUsageFilter = .sourceOrder
     @Published private(set) var discovered: [SkillDiscovery] = []
     @Published private(set) var selectedID: UUID?
     @Published private(set) var markedIDs = Set<UUID>()
@@ -72,9 +83,22 @@ final class SkillsModel: ObservableObject {
     private var presentsRedeployment = false
     private var didLoad = false
     private var reloadRequested = false
+    private let usageStore: SkillUsageStore
+    private let usageScanner: SkillUsageScanner
+    private let clock: Clock
+    private var usageCache: SkillUsageCache?
+    private var usageLoaded = false
+    private var managedUsageAgentIDs: Set<String> = []
+    private var usageGeneration = 0
+    private var usageRescanRequested = false
+    private var usageWorkTask: Task<SkillUsageCache?, Never>?
+    private(set) var usageTask: Task<Void, Never>?
 
-    init(library: SkillLibrary = SkillLibrary(), targets: [SkillTarget] = AgentRegistry.skillTargets()) {
+    init(library: SkillLibrary = SkillLibrary(), targets: [SkillTarget] = AgentRegistry.skillTargets(),
+         usageStore: SkillUsageStore = SkillUsageStore(),
+         usageScanner: SkillUsageScanner = SkillUsageScanner(), clock: Clock = SystemClock()) {
         self.library = library; self.targets = targets
+        self.usageStore = usageStore; self.usageScanner = usageScanner; self.clock = clock
     }
     var selected: SkillRecord? { snapshot.skills.first { $0.id == selectedID } }
     var dirty: Bool { draft != publishedText || currentFiles != publishedTexts }
@@ -112,8 +136,87 @@ final class SkillsModel: ObservableObject {
     var canPublish: Bool { dirty && baseRevision == selected?.revision && selected?.sourcePath != nil && selected.map { snapshot.sourceIssues[$0.id] == nil } == true && !isBusy }
     var visibleSkills: [SkillRecord] {
         let words = search.split(whereSeparator: \.isWhitespace)
-        return snapshot.skills.filter { skill in words.allSatisfy { (skill.name + " " + skill.summary).localizedStandardContains(String($0)) } }
+        let filtered = snapshot.skills.filter { skill in
+            words.allSatisfy { (skill.name + " " + skill.summary).localizedStandardContains(String($0)) }
+                && (usageFilter != .noRecords || usageSummary(for: skill) == nil)
+        }
+        switch usageFilter {
+        case .sourceOrder, .noRecords:
+            return filtered
+        case .mostUsed:
+            return filtered.sorted {
+                let left = usageSummary(for: $0)?.count ?? 0, right = usageSummary(for: $1)?.count ?? 0
+                return left == right ? $0.name.localizedStandardCompare($1.name) == .orderedAscending : left > right
+            }
+        case .recent:
+            return filtered.sorted {
+                let left = usageSummary(for: $0)?.lastUsed ?? .distantPast
+                let right = usageSummary(for: $1)?.lastUsed ?? .distantPast
+                return left == right ? $0.name.localizedStandardCompare($1.name) == .orderedAscending : left > right
+            }
+        }
     }
+
+    func usageSummary(for skill: SkillRecord) -> SkillUsageSummary? { usageReport.summaries[skill.id] }
+
+    func enableUsage() {
+        guard !usageEnabled else { return }
+        var cache = usageCache ?? SkillUsageCache()
+        cache.enabled = true
+        do { try usageStore.save(cache) } catch { usageError = true; return }
+        usageCache = cache
+        usageEnabled = true
+        usageError = false
+        usageGeneration += 1
+        updateUsageReport()
+        scheduleUsageScan()
+    }
+
+    func disableUsage() {
+        let work = usageWorkTask
+        usageGeneration += 1
+        let generation = usageGeneration
+        usageTask?.cancel(); work?.cancel()
+        usageTask = nil; usageWorkTask = nil
+        usageRescanRequested = false; isScanningUsage = false
+        usageEnabled = false; usageCache = nil; usageReport = .empty
+        usageFilter = .sourceOrder; usageError = false
+        try? usageStore.clear()
+        if let work {
+            let store = usageStore
+            Task { @MainActor [weak self] in
+                _ = await work.value
+                guard let self, generation == self.usageGeneration, !self.usageEnabled else { return }
+                try? store.clear()
+            }
+        }
+    }
+
+    func refreshUsage() {
+        guard usageEnabled else { return }
+        scheduleUsageScan()
+    }
+
+    /// Only managed Agents may be read; narrowing scope drops cached records immediately.
+    func restrictToManagedAgents(_ ids: Set<String>) {
+        guard managedUsageAgentIDs != ids else { return }
+        managedUsageAgentIDs = ids
+        if var cache = usageCache {
+            let before = cache
+            cache.events.removeAll { !ids.contains($0.agentID) }
+            cache.files = cache.files.filter { ids.contains($0.value.agentID) }
+            cache.scannedAgentIDs.formIntersection(ids)
+            cache.agentStates = cache.agentStates.filter { ids.contains($0.key) }
+            usageCache = cache
+            if cache != before { try? usageStore.save(cache) }
+            updateUsageReport()
+        }
+        if usageEnabled {
+            usageWorkTask?.cancel()
+            scheduleUsageScan()
+        }
+    }
+
     var canRemove: Bool {
         guard let skill = selected, !isBusy else { return false }
         return !snapshot.deployments.contains { $0.skillID == skill.id } && !snapshot.suspendedSkillIDs.contains(skill.id)
@@ -240,6 +343,7 @@ final class SkillsModel: ObservableObject {
         run("Loading skills") {
             let reloadEditor = !self.dirty && !self.unsaved
             try await self.refresh()
+            self.loadUsageIfNeeded()
             self.didLoad = true
             if self.selectedID == nil, let first = self.snapshot.skills.first { try await self.selectNow(first.id) }
             else if reloadEditor, !self.dirty, !self.unsaved, let id = self.selectedID {
@@ -725,6 +829,64 @@ final class SkillsModel: ObservableObject {
     }
     private func publishDiscovered(_ items: [SkillDiscovery]) {
         discovered = items
+    }
+    private func loadUsageIfNeeded() {
+        guard !usageLoaded else { return }
+        usageLoaded = true
+        guard let cache = usageStore.load(), cache.enabled else { return }
+        usageCache = cache
+        usageEnabled = true
+        updateUsageReport()
+        scheduleUsageScan()
+    }
+    private func updateUsageReport() {
+        usageReport = SkillUsageBuilder.report(cache: usageCache, skills: snapshot.skills,
+            managedAgentIDs: managedUsageAgentIDs, now: clock.now())
+    }
+    private func scheduleUsageScan() {
+        guard usageEnabled else { return }
+        guard usageWorkTask == nil else { usageRescanRequested = true; return }
+        let generation = usageGeneration
+        var seed = usageCache ?? SkillUsageCache()
+        seed.enabled = true
+        let scanner = usageScanner, store = usageStore, scope = managedUsageAgentIDs
+        isScanningUsage = true; usageError = false
+        let work = Task.detached(priority: .utility) { () -> SkillUsageCache? in
+            do {
+                var cache = try scanner.scan(cache: seed, agentIDs: scope)
+                cache.enabled = true
+                try Task.checkCancellation()
+                try store.save(cache)
+                return cache
+            } catch { return nil }
+        }
+        usageWorkTask = work
+        usageTask = Task { @MainActor [weak self] in
+            let result = await work.value
+            guard let self, generation == self.usageGeneration, self.usageEnabled else { return }
+            self.usageWorkTask = nil; self.usageTask = nil; self.isScanningUsage = false
+            guard scope == self.managedUsageAgentIDs else {
+                // The scope changed while this scan ran; discard its result and rewrite only the current scope.
+                var scoped = self.usageCache ?? SkillUsageCache()
+                scoped.enabled = true
+                self.usageCache = scoped
+                try? self.usageStore.save(scoped)
+                self.usageRescanRequested = false
+                self.scheduleUsageScan()
+                return
+            }
+            if let result {
+                self.usageCache = result
+                self.updateUsageReport()
+            } else {
+                self.usageError = true
+                self.updateUsageReport()
+            }
+            if self.usageRescanRequested {
+                self.usageRescanRequested = false
+                self.scheduleUsageScan()
+            }
+        }
     }
     private func checkScope(_ plan: SkillPlan) throws {
         let ids = Set(deploymentTargets.map(\.id))

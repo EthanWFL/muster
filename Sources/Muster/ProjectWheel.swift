@@ -20,6 +20,9 @@ struct WheelProject: Equatable, Identifiable {
     let name: String
 }
 
+/// 贴边自动隐藏只区分左右屏幕边缘。
+enum WheelEdgeSide { case left, right }
+
 private final class WheelPanel: NSPanel {
     var onEscape: (() -> Void)?
     override var canBecomeKey: Bool { onEscape != nil }
@@ -44,6 +47,12 @@ final class ProjectWheelController: NSObject, ObservableObject {
     let preferences: WheelPreferences
     var onOpenPage: ((PanelModel.ManagementPage, WheelSettingsSection?) -> Void)?
     @Published var pointerInFlyout = false
+    /// 贴边且收起时只显示小入口；展开、固定、拖动和指向列表时不会隐藏。
+    @Published private(set) var edgeHidden = false
+    @Published private(set) var pointerInside = false
+    @Published private(set) var screenActive = true
+    @Published private(set) var panda = PandaPresence()
+    @Published private(set) var liftRequest: UUID?
     private var lastModulePoint: CGPoint?
     private var flyout: NSPanel?
     private var noticePanel: NSPanel?
@@ -55,6 +64,15 @@ final class ProjectWheelController: NSObject, ObservableObject {
     private var closestDistance = CGFloat.infinity
     private var preferenceObservation: AnyCancellable?
     private var orderObservation: AnyCancellable?
+    private var edgeObservation: AnyCancellable?
+    private var presenceObservation: AnyCancellable?
+    private weak var projects: ProjectsModel?
+    private var edgeRevealTask: Task<Void, Never>?
+    private var edgeHideTask: Task<Void, Never>?
+    private var pandaTask: Task<Void, Never>?
+    private var screenObservers: [NSObjectProtocol] = []
+    /// 真实鼠标位置；测试可注入，避免依赖系统光标。
+    var pointerLocation: () -> CGPoint = { NSEvent.mouseLocation }
     private let defaults: UserDefaults
     private var panel: WheelPanel?
     private var anchor: CGPoint = .zero
@@ -69,10 +87,13 @@ final class ProjectWheelController: NSObject, ObservableObject {
     nonisolated static let hubSize: CGFloat = 48
     nonisolated static let ringWidth: CGFloat = 34
     nonisolated static let diameter = hubSize + 2 * ringWidth
+    nonisolated static let edgeEntrySize = CGSize(width: 16, height: 32)
     @Published private(set) var shakeRequest: UUID?
     @Published private(set) var blinkRequest: UUID?
     private(set) var noticeIsError = false
     var visibleEntries: ArraySlice<WheelProject> { entries.prefix(6) }
+    var showsPendingDot: Bool { panda.pending > 0 }
+    var isAwake: Bool { pointerInside || expanded || pinned || pointerInFlyout }
 
     private func recomputeEntries(order: [String]? = nil) {
         let order = order ?? preferences.projectOrder
@@ -88,7 +109,25 @@ final class ProjectWheelController: NSObject, ObservableObject {
         self.defaults = defaults
         preferences = WheelPreferences(defaults: defaults, board: board)
         super.init()
+        self.projects = projects
         preferenceObservation = preferences.$modules.dropFirst().sink { [weak self] _ in self?.collapse() }
+        edgeObservation = preferences.$edgeAutoHide.dropFirst().sink { [weak self] enabled in
+            guard let self else { return }
+            if enabled {
+                self.startEdgeHideWatcher()
+            } else {
+                self.edgeRevealTask?.cancel()
+                self.edgeHideTask?.cancel()
+                self.edgeHidden = false
+                self.layout()
+            }
+        }
+        presenceObservation = projects.library.$live
+            .combineLatest(projects.library.$snapshot, projects.library.$managedAgentIDs)
+            .sink { [weak self] live, snapshot, managed in
+                let pending = SessionLibraryModel.pendingCount(in: snapshot, managedAgentIDs: managed)
+                self?.refreshPanda(sessions: live, pending: pending)
+            }
         observation = projects.$projects.map { projects in
             projects.filter { $0.record?.wheelMember == true }
                 .map { WheelProject(id: $0.path, name: $0.name) }
@@ -108,11 +147,27 @@ final class ProjectWheelController: NSObject, ObservableObject {
                               name: NSWorkspace.didActivateApplicationNotification, object: nil)
         workspace.addObserver(self, selector: #selector(screenChanged),
                               name: NSWorkspace.didWakeNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(screenDidSleep),
+                              name: NSWorkspace.willSleepNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(screenDidSleep),
+                              name: NSWorkspace.screensDidSleepNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(screenDidWake),
+                              name: NSWorkspace.screensDidWakeNotification, object: nil)
+        let distributed = DistributedNotificationCenter.default()
+        for (name, active) in [("com.apple.screenIsLocked", false), ("com.apple.screenIsUnlocked", true)] {
+            let token = distributed.addObserver(forName: NSNotification.Name(name), object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.setScreenActive(active) }
+            }
+            screenObservers.append(token)
+        }
     }
 
     deinit {
         NotificationCenter.default.removeObserver(self)
         NSWorkspace.shared.notificationCenter.removeObserver(self)
+        for observer in screenObservers {
+            DistributedNotificationCenter.default().removeObserver(observer)
+        }
     }
 
     func toggle() {
@@ -133,6 +188,12 @@ final class ProjectWheelController: NSObject, ObservableObject {
             expandedCenter = nil
             press = nil
             dragging = false
+            edgeRevealTask?.cancel()
+            edgeHideTask?.cancel()
+            pandaTask?.cancel()
+            pandaTask = nil
+            edgeHidden = false
+            pointerInside = false
             return
         }
         guard let screen = screen(at: NSEvent.mouseLocation) else { return }
@@ -156,6 +217,8 @@ final class ProjectWheelController: NSObject, ObservableObject {
         isVisible = true
         layout()
         window.orderFrontRegardless()
+        refreshPanda(notify: false)
+        syncEdgePresentation()
     }
 
     /// Keep the resting anchor independent from the temporary inward shift of the expanded disk.
@@ -181,6 +244,7 @@ final class ProjectWheelController: NSObject, ObservableObject {
         if let savedAnchor { anchor = savedAnchor }
         expandedCenter = nil
         layout()
+        if !expanded { startEdgeHideWatcher() }
     }
 
     /// Leaving Muster for another app should put the ring away; the hub stays.
@@ -191,14 +255,50 @@ final class ProjectWheelController: NSObject, ObservableObject {
         collapse()
     }
 
+    /// 只有熊猫紧贴左右屏幕边缘才算贴边；其余位置保持原样。
+    nonisolated static func edge(anchor: CGPoint, hub: CGFloat = ProjectWheelController.hubSize,
+                                 in area: CGRect, tolerance: CGFloat = 1) -> WheelEdgeSide? {
+        if anchor.x - hub / 2 - area.minX <= tolerance { return .left }
+        if area.maxX - (anchor.x + hub / 2) <= tolerance { return .right }
+        return nil
+    }
+
+    /// 贴边入口贴着屏幕边缘，高度与锚点对齐并限制在可用区域内，不改写熊猫的锚点。
+    nonisolated static func edgeEntryFrame(anchor: CGPoint, size: CGSize, side: WheelEdgeSide, within area: CGRect) -> CGRect {
+        let y = min(max(anchor.y - size.height / 2, area.minY), area.maxY - size.height)
+        let x = side == .left ? area.minX : area.maxX - size.width
+        return CGRect(origin: CGPoint(x: x, y: y), size: size)
+    }
+
+    private func edgeSide(in area: CGRect) -> WheelEdgeSide? {
+        guard preferences.edgeAutoHide else { return nil }
+        return Self.edge(anchor: anchor, in: area)
+    }
+
+    private var adjacentEdge: WheelEdgeSide? {
+        guard preferences.edgeAutoHide, let area = screen(at: anchor)?.visibleFrame else { return nil }
+        return Self.edge(anchor: anchor, in: area)
+    }
+
     private func layout() {
         guard let screen = screen(at: anchor) else { return }
         let area = screen.visibleFrame
         let resting = Self.frame(center: anchor, diameter: Self.hubSize, within: area)
         anchor = CGPoint(x: resting.midX, y: resting.midY)
-        let frame = expanded ? Self.frame(center: expandedCenter ?? anchor, diameter: Self.diameter, within: area) : resting
-        expandedCenter = expanded ? CGPoint(x: frame.midX, y: frame.midY) : nil
-        if !expanded { hoverBeforeResize = nil }
+        let side = edgeSide(in: area)
+        if side == nil || expanded || pinned || dragging || press != nil { edgeHidden = false }
+        let frame: CGRect
+        if expanded {
+            let expandedFrame = Self.frame(center: expandedCenter ?? anchor, diameter: Self.diameter, within: area)
+            expandedCenter = CGPoint(x: expandedFrame.midX, y: expandedFrame.midY)
+            frame = expandedFrame
+        } else {
+            expandedCenter = nil
+            hoverBeforeResize = nil
+            frame = edgeHidden
+                ? Self.edgeEntryFrame(anchor: anchor, size: Self.edgeEntrySize, side: side ?? .left, within: area)
+                : resting
+        }
         if let panel, panel.isVisible, panel.frame.size != frame.size {
             // Commit the new frame and the centered content together.
             panel.disableScreenUpdatesUntilFlush()
@@ -214,7 +314,11 @@ final class ProjectWheelController: NSObject, ObservableObject {
     /// Hovering only expands after a short dwell, so passing over the hub is harmless.
     func hoverHub(_ inside: Bool) {
         expandTask?.cancel()
-        guard inside, isVisible, !expanded, press == nil else { return }
+        pointerInside = inside
+        guard inside, isVisible, !expanded, press == nil else {
+            if !inside { startEdgeHideWatcher() }
+            return
+        }
         hoverModule(nil)
         expandTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(135))
@@ -223,10 +327,14 @@ final class ProjectWheelController: NSObject, ObservableObject {
         }
     }
 
-    func enteredHub(at pointer: CGPoint = NSEvent.mouseLocation) {
+    func enteredHub(at point: CGPoint? = nil) {
         expandTask?.cancel()
         pendingCollapse?.cancel()
+        edgeRevealTask?.cancel()
+        edgeHideTask?.cancel()
         guard isVisible, !expanded, press == nil else { return }
+        let pointer = point ?? pointerLocation()
+        pointerInside = true
         expanded = true
         layout()
         // Prevent a stationary click from changing its target when the wheel shifts inward.
@@ -259,8 +367,10 @@ final class ProjectWheelController: NSObject, ObservableObject {
 
     func track(_ inside: Bool) {
         pendingCollapse?.cancel()
+        pointerInside = inside
         if inside && flyout?.frame.contains(NSEvent.mouseLocation) == true { hoverModule(nil) }
         if !inside, panel?.frame.contains(NSEvent.mouseLocation) != true { hoverBeforeResize = nil }
+        if !inside, !expanded, !pinned { startEdgeHideWatcher() }
         guard !inside, expanded, !pinned else { return }
         let towardList = flyout.flatMap { popup in lastModulePoint.map {
             Self.headsTowardFlyout(from: $0, to: NSEvent.mouseLocation, frame: popup.frame)
@@ -281,15 +391,16 @@ final class ProjectWheelController: NSObject, ObservableObject {
         pendingCollapse?.cancel()
         expanded = false
         layout()
+        startEdgeHideWatcher()
     }
 
     func dragChanged() {
-        let mouse = NSEvent.mouseLocation
+        let mouse = pointerLocation()
         if press == nil, let frame = panel?.frame { press = (mouse, CGPoint(x: frame.midX, y: frame.midY)) }
         guard let press else { return }
         let dx = mouse.x - press.mouse.x, dy = mouse.y - press.mouse.y
         guard dragging || hypot(dx, dy) >= 4 else { return }
-        if !dragging { releasePin(); resetModule(); expandTask?.cancel() }
+        if !dragging { releasePin(); resetModule(); expandTask?.cancel(); edgeHideTask?.cancel() }
         dragging = true
         expanded = false
         anchor = CGPoint(x: press.center.x + dx, y: press.center.y + dy)
@@ -301,11 +412,136 @@ final class ProjectWheelController: NSObject, ObservableObject {
         if dragging {
             dragging = false
             defaults.set(NSStringFromPoint(anchor), forKey: Self.positionKey)
+            if !expanded { startEdgeHideWatcher() }
         } else {
             // A click is a deterministic expand/collapse, independent of hover.
             toggleExpanded()
         }
     }
+
+    // MARK: 贴边自动隐藏
+
+    /// 指针进入贴边入口后恢复熊猫，继续悬停沿用原来的展开逻辑。
+    func hoverEdgeEntry(_ inside: Bool) {
+        edgeRevealTask?.cancel()
+        guard inside, isVisible, edgeHidden else { return }
+        pointerInside = true
+        edgeRevealTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(70))
+            guard !Task.isCancelled else { return }
+            self?.revealFromEdge()
+        }
+    }
+
+    func revealFromEdge() {
+        edgeRevealTask?.cancel()
+        guard isVisible, edgeHidden, !expanded, press == nil else { return }
+        pointerInside = true
+        edgeHidden = false
+        layout()
+        startEdgeHideWatcher()
+    }
+
+    func edgeDragChanged() {
+        edgeRevealTask?.cancel()
+        if edgeHidden {
+            edgeHidden = false
+            layout()
+        }
+        dragChanged()
+    }
+
+    /// 只在贴边、收起、且指针离开后收起为入口；展开、固定、拖动和指向列表时不会隐藏。
+    private func startEdgeHideWatcher() {
+        edgeHideTask?.cancel()
+        edgeHideTask = nil
+        guard isVisible, !edgeHidden, preferences.edgeAutoHide, adjacentEdge != nil else { return }
+        edgeHideTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(220))
+                guard !Task.isCancelled, let self else { return }
+                guard self.isVisible else { return }
+                guard self.preferences.edgeAutoHide, self.adjacentEdge != nil else {
+                    if self.edgeHidden { self.edgeHidden = false; self.layout() }
+                    return
+                }
+                if self.expanded || self.pinned || self.dragging || self.press != nil
+                    || self.pointerInFlyout || self.activeModule != nil { return }
+                let mouse = self.pointerLocation()
+                if self.panel?.frame.contains(mouse) == true || self.flyout?.frame.contains(mouse) == true { continue }
+                self.pointerInside = false
+                self.edgeHidden = true
+                self.layout()
+                return
+            }
+        }
+    }
+
+    private func syncEdgePresentation() {
+        edgeRevealTask?.cancel()
+        guard preferences.edgeAutoHide, adjacentEdge != nil, !expanded, !pinned, !dragging, press == nil else {
+            startEdgeHideWatcher()
+            return
+        }
+        if let frame = panel?.frame, frame.contains(pointerLocation()) {
+            startEdgeHideWatcher()
+        } else {
+            pointerInside = false
+            edgeHidden = true
+            layout()
+        }
+    }
+
+    // MARK: 熊猫状态反馈
+
+    private func refreshPanda(sessions: [Session]? = nil, pending: Int? = nil, notify: Bool = true) {
+        guard screenActive else { return }
+        let live = sessions ?? projects?.library.live ?? []
+        let count = pending ?? projects?.library.pendingCount ?? 0
+        let transition = panda.update(sessions: live, pending: count, now: Date())
+        if notify, isVisible {
+            if transition.startedWork { liftRequest = UUID() }
+            if transition.finishedWork { blinkRequest = UUID() }
+        }
+        schedulePandaDeadline()
+    }
+
+    /// shortcut: 受管会话没有可靠的执行失败信号（transcript 只解码 ID、目录和时间），
+    /// 因此只有显式确证（或后续接入可靠信号）时才会摇头。
+    func noteExecutionFailure() {
+        guard screenActive else { return }
+        let transition = panda.confirmFailure(now: Date())
+        if transition.failed, isVisible { shakeRequest = UUID() }
+        schedulePandaDeadline()
+    }
+
+    private func schedulePandaDeadline() {
+        pandaTask?.cancel()
+        pandaTask = nil
+        guard isVisible, screenActive, let deadline = panda.nextDeadline else { return }
+        let interval = max(0, deadline.timeIntervalSinceNow)
+        pandaTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(Int(interval * 1000)))
+            guard !Task.isCancelled else { return }
+            self?.refreshPanda(notify: false)
+        }
+    }
+
+    func setScreenActive(_ active: Bool) {
+        guard screenActive != active else { return }
+        screenActive = active
+        if active {
+            refreshPanda(notify: true)
+            if isVisible { layout(); startEdgeHideWatcher() }
+        } else {
+            pandaTask?.cancel(); pandaTask = nil
+            edgeRevealTask?.cancel(); edgeHideTask?.cancel()
+            expandTask?.cancel()
+        }
+    }
+
+    @objc private func screenDidSleep() { setScreenActive(false) }
+    @objc private func screenDidWake() { setScreenActive(true) }
 
     func resetPosition() {
         defaults.removeObject(forKey: Self.positionKey)
@@ -673,11 +909,17 @@ private struct ProjectWheelFace: View {
     @State private var blinkFrame: NSImage?
     @State private var overHub = false
     @State private var shake: CGFloat = 0
+    @State private var lift: CGFloat = 0
+
+    /// 长时间空闲闭眼休息；指针靠近、展开或固定时保持睁眼。
+    private var sleeping: Bool {
+        wheel.panda.resting && !overHub && !wheel.isAwake && !wheel.edgeHidden
+    }
 
     private var direction: CGPoint {
-        guard !reduceMotion else { return .zero }
+        guard !reduceMotion, wheel.screenActive else { return .zero }
         guard wheel.expanded, let active = wheel.hoveredModule ?? wheel.activeModule else {
-            return CGPoint(x: 0, y: overHub ? -0.55 : 0)
+            return CGPoint(x: 0, y: overHub && !wheel.edgeHidden ? -0.55 : 0)
         }
         let angle = active.sector.angle
         return CGPoint(x: cos(angle), y: sin(angle))
@@ -689,8 +931,8 @@ private struct ProjectWheelFace: View {
 
     @ViewBuilder private var panda: some View {
         let layers = MenuBarIcon.wheelLayers
-        if reduceMotion || layers.count != 3 || blinkFrame != nil {
-            mark((reduceMotion ? nil : blinkFrame) ?? MenuBarIcon.image)
+        if reduceMotion || !wheel.screenActive || layers.count != 3 || blinkFrame != nil || sleeping {
+            mark(sleeping ? MenuBarIcon.closedEyes : (blinkFrame ?? MenuBarIcon.image))
         } else {
             ZStack {
                 mark(layers[0])
@@ -698,11 +940,82 @@ private struct ProjectWheelFace: View {
                     mark(layers[1], tint: wheel.expanded ? T.card2 : T.card)
                     mark(layers[2])
                 }
-                .rotationEffect(.degrees(10 * direction.x), anchor: UnitPoint(x: 0.5, y: 0.67))
-                .offset(x: 1.6 * direction.x, y: 2.3 * direction.y)
+                .rotationEffect(.degrees(10 * direction.x - 3 * lift), anchor: UnitPoint(x: 0.5, y: 0.67))
+                .offset(x: 1.6 * direction.x, y: 2.3 * direction.y - 2.4 * lift)
                 .animation(.easeOut(duration: 0.12), value: direction)
+                .animation(.easeOut(duration: 0.14), value: lift)
             }
         }
+    }
+
+    @ViewBuilder private var wheelMenu: some View {
+        Button(L10n.t("Wheel configuration")) { wheel.openConfiguration() }
+        Button(L10n.t(wheel.isVisible ? "Hide wheel" : "Start wheel")) { wheel.toggle() }
+        Divider()
+        Button(L10n.t("Reset position")) { wheel.resetPosition() }
+    }
+
+    private var hub: some View {
+        ZStack {
+            Circle().fill(wheel.expanded ? T.card2 : T.card)
+            if !wheel.expanded {
+                Circle().strokeBorder(AngularGradient(colors: [T.accent, T.accent.opacity(0.55), T.accent], center: .center), lineWidth: 3)
+            }
+            Circle().strokeBorder(T.line, lineWidth: 0.6)
+            panda.frame(width: 28, height: 28).accessibilityHidden(true)
+                .offset(x: reduceMotion || !wheel.screenActive ? 0 : shake)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.055), value: shake)
+            if wheel.pinned {
+                Image(systemName: "pin.fill").font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(T.card).frame(width: 15, height: 15)
+                    .background(T.fg, in: Circle()).overlay(Circle().stroke(T.card, lineWidth: 1))
+                    .offset(x: 13, y: 12).accessibilityHidden(true).allowsHitTesting(false)
+                    .transition(reduceMotion ? .identity : .asymmetric(
+                        insertion: .scale.combined(with: .opacity).animation(.easeOut(duration: 0.12)),
+                        removal: .identity))
+            }
+            if wheel.showsPendingDot {
+                Circle().fill(T.accent).frame(width: 7, height: 7)
+                    .overlay(Circle().stroke(T.card, lineWidth: 1.5))
+                    .offset(x: 13, y: -12).accessibilityHidden(true).allowsHitTesting(false)
+                    .transition(reduceMotion ? .identity : .asymmetric(
+                        insertion: .scale.combined(with: .opacity).animation(.easeOut(duration: 0.12)),
+                        removal: .identity))
+            }
+        }.frame(width: ProjectWheelController.hubSize, height: ProjectWheelController.hubSize).contentShape(Circle())
+        .pointerCursor()
+        .onHover { inside in
+            guard !wheel.edgeHidden else { return }
+            overHub = inside
+            wheel.hoverHub(inside)
+        }
+        .gesture(DragGesture(minimumDistance: 0).onChanged { _ in wheel.dragChanged() }.onEnded { _ in wheel.dragEnded() })
+        .contextMenu { wheelMenu }
+        .accessibilityLabel(L10n.t("Project wheel"))
+        .accessibilityAddTraits(wheel.pinned ? .isSelected : [])
+        .accessibilityAction { wheel.toggleExpanded() }
+        .help(L10n.t("Click to pin or close · Esc to close · Drag to move."))
+    }
+
+    /// 贴近屏幕边缘且收起时只保留这个易命中的小入口，面板窗口也随之缩到入口大小。
+    private var edgeEntry: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 7, style: .continuous).fill(T.card)
+            RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(T.line, lineWidth: 1)
+            Capsule().fill(T.accent).frame(width: 3, height: 12)
+            if wheel.showsPendingDot {
+                Circle().fill(T.accent).frame(width: 5, height: 5).offset(y: -10)
+            }
+        }
+        .frame(width: ProjectWheelController.edgeEntrySize.width, height: ProjectWheelController.edgeEntrySize.height)
+        .contentShape(Rectangle())
+        .pointerCursor()
+        .onHover { wheel.hoverEdgeEntry($0) }
+        .gesture(DragGesture(minimumDistance: 0).onChanged { _ in wheel.edgeDragChanged() }.onEnded { _ in wheel.dragEnded() })
+        .contextMenu { wheelMenu }
+        .accessibilityLabel(L10n.t("Project wheel"))
+        .accessibilityAction { wheel.toggleExpanded() }
+        .help(L10n.t("Click to pin or close · Esc to close · Drag to move."))
     }
 
     var body: some View {
@@ -714,51 +1027,35 @@ private struct ProjectWheelFace: View {
                         insertion: .scale(scale: 0.93).combined(with: .opacity).animation(.easeOut(duration: 0.14)),
                         removal: .identity))
             }
-            ZStack {
-                Circle().fill(wheel.expanded ? T.card2 : T.card)
-                if !wheel.expanded {
-                    Circle().strokeBorder(AngularGradient(colors: [T.accent, T.accent.opacity(0.55), T.accent], center: .center), lineWidth: 3)
-                }
-                Circle().strokeBorder(T.line, lineWidth: 0.6)
-                panda.frame(width: 28, height: 28).accessibilityHidden(true)
-                    .offset(x: reduceMotion ? 0 : shake)
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.055), value: shake)
-                if wheel.pinned {
-                    Image(systemName: "pin.fill").font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(T.card).frame(width: 15, height: 15)
-                        .background(T.fg, in: Circle()).overlay(Circle().stroke(T.card, lineWidth: 1))
-                        .offset(x: 13, y: 12).accessibilityHidden(true).allowsHitTesting(false)
-                        .transition(reduceMotion ? .identity : .asymmetric(
-                            insertion: .scale.combined(with: .opacity).animation(.easeOut(duration: 0.12)),
-                            removal: .identity))
-                }
-            }.frame(width: ProjectWheelController.hubSize, height: ProjectWheelController.hubSize).contentShape(Circle())
-            .pointerCursor()
-            .onHover { overHub = $0; wheel.hoverHub($0) }
-            .gesture(DragGesture(minimumDistance: 0).onChanged { _ in wheel.dragChanged() }.onEnded { _ in wheel.dragEnded() })
-            .contextMenu {
-                Button(L10n.t("Wheel configuration")) { wheel.openConfiguration() }
-                Button(L10n.t(wheel.isVisible ? "Hide wheel" : "Start wheel")) { wheel.toggle() }
-                Divider()
-                Button(L10n.t("Reset position")) { wheel.resetPosition() }
+            if wheel.edgeHidden {
+                edgeEntry
+            } else {
+                hub
             }
-            .accessibilityLabel(L10n.t("Project wheel"))
-            .accessibilityAddTraits(wheel.pinned ? .isSelected : [])
-            .accessibilityAction { wheel.toggleExpanded() }
-            .help(L10n.t("Click to pin or close · Esc to close · Drag to move."))
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         .onHover { wheel.track($0) }
+        .onChange(of: wheel.edgeHidden) { _, hidden in if hidden { overHub = false } }
+        .onChange(of: wheel.screenActive) { _, active in
+            if !active { blinkFrame = nil; shake = 0; lift = 0 }
+        }
         .task(id: wheel.blinkRequest) {
             blinkFrame = nil
-            guard wheel.blinkRequest != nil, !reduceMotion else { return }
+            guard wheel.blinkRequest != nil, !reduceMotion, wheel.screenActive else { return }
             for frame in MenuBarIcon.frames.dropLast() {
                 blinkFrame = frame
                 do { try await Task.sleep(for: .milliseconds(45)) } catch { return }
             }
             blinkFrame = nil
         }
+        .task(id: wheel.liftRequest) {
+            lift = 0
+            guard wheel.liftRequest != nil, !reduceMotion, wheel.screenActive else { return }
+            lift = 1
+            do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
+            lift = 0
+        }
         .task(id: wheel.shakeRequest) {
-            guard wheel.shakeRequest != nil, !reduceMotion else { return }
+            guard wheel.shakeRequest != nil, !reduceMotion, wheel.screenActive else { return }
             defer { shake = 0 }
             for offset: CGFloat in [-2, 2, -1] {
                 shake = offset

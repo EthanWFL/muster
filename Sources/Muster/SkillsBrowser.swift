@@ -27,8 +27,9 @@ struct SkillsBrowser<Row: View>: View {
         }
     }
     private var groups: [(String, [SkillRecord])] {
-        Dictionary(grouping: model.visibleSkills, by: groupName).sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
-            .map { ($0.key, $0.value.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }) }
+        let sortByName = model.usageFilter == .sourceOrder || model.usageFilter == .noRecords
+        return Dictionary(grouping: model.visibleSkills, by: groupName).sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
+            .map { ($0.key, sortByName ? $0.value.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending } : $0.value) }
     }
 
     var body: some View {
@@ -51,6 +52,7 @@ struct SkillsBrowser<Row: View>: View {
                     }.buttonStyle(PillButtonStyle(kind: .secondary)).disabled(model.isBusy || model.snapshot.skills.isEmpty)
                 }
             }.padding(.horizontal, T.s3).padding(.vertical, T.s2).disabled(model.isBusy)
+            if section == .library { usageBar }
             ScrollView {
                 LazyVStack(spacing: T.s2) {
                     if section == .library {
@@ -89,6 +91,96 @@ struct SkillsBrowser<Row: View>: View {
     private var empty: some View {
         EmptyState(title: L10n.t(model.search.isEmpty ? "No skills here yet." : "No matching skills."),
                    message: L10n.t(section == .library ? "Import a skill folder or create your first skill." : "No unmanaged skills were found for the selected Agents."))
+    }
+
+    @ViewBuilder private var usageBar: some View {
+        if !model.usageEnabled {
+            VStack(alignment: .leading, spacing: T.s1) {
+                HStack(alignment: .top, spacing: T.s2) {
+                    Image(systemName: "chart.bar").foregroundStyle(T.muted)
+                    Text(L10n.t("Skill usage statistics are off. Turning them on reads only structured local skill call/expand events from Claude Code, Codex and Pi in the managed Agents; prompts, bodies, secrets and raw logs are never stored or uploaded."))
+                        .font(T.micro).foregroundStyle(T.muted).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button(L10n.t("Enable usage statistics")) { model.enableUsage() }
+                        .buttonStyle(PillButtonStyle(kind: .secondary)).disabled(model.isBusy)
+                }
+                if model.usageError {
+                    Text(L10n.t("Usage scan failed.")).font(T.micro).foregroundStyle(T.red)
+                }
+            }.padding(.horizontal, T.s3).padding(.vertical, T.s2).background(T.card2)
+        } else {
+            VStack(alignment: .leading, spacing: T.s1) {
+                HStack(alignment: .top, spacing: T.s2) {
+                    if model.isScanningUsage {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        let calm = model.usageReport.status == .available || model.usageReport.status == .limited
+                        Image(systemName: calm ? "chart.bar" : "exclamationmark.triangle")
+                            .foregroundStyle(calm ? T.muted : T.amber)
+                    }
+                    VStack(alignment: .leading, spacing: T.s1) {
+                        Text(L10n.t("Usage sources: %@", usageSources))
+                            .font(T.micro).foregroundStyle(T.muted).fixedSize(horizontal: false, vertical: true)
+                        if model.usageReport.status == .partial {
+                            Text(L10n.t("Usage data is incomplete; refresh to try again."))
+                                .font(T.micro).foregroundStyle(T.amber)
+                        } else if model.usageReport.status == .unavailable {
+                            Text(L10n.t(model.isScanningUsage && model.usageReport.lastScan == nil
+                                ? "Scanning usage…" : "Usage records are unavailable in the current scope."))
+                                .font(T.micro).foregroundStyle(T.amber)
+                        }
+                        if model.usageError {
+                            Text(L10n.t("Usage scan failed.")).font(T.micro).foregroundStyle(T.red)
+                        }
+                        if model.usageReport.unmatched > 0 {
+                            Text(L10n.t("Some recorded calls do not match a skill in this library."))
+                                .font(T.micro).foregroundStyle(T.muted)
+                        }
+                        Text(L10n.t("Only structured local call/expand records are counted; installations, deployments and document reads are not calls."))
+                            .font(T.micro).foregroundStyle(T.muted).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                    Menu {
+                        Picker(L10n.t("Usage order"), selection: $model.usageFilter) {
+                            ForEach(SkillsModel.SkillUsageFilter.allCases, id: \.self) { filter in
+                                Text(filterTitle(filter)).tag(filter)
+                            }
+                        }
+                        Divider()
+                        Button(L10n.t("Refresh usage")) { model.refreshUsage() }.disabled(model.isScanningUsage)
+                        Button(L10n.t("Turn off usage statistics")) { model.disableUsage() }
+                    } label: {
+                        CompactMenuLabel(title: filterTitle(model.usageFilter), symbol: "chart.bar")
+                    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().disabled(model.isBusy)
+                }
+            }.padding(.horizontal, T.s3).padding(.vertical, T.s2).background(T.card2)
+        }
+    }
+
+    private var usageSources: String {
+        let states = model.usageReport.agentStates
+        let ids = AgentRegistry.all.map(\.id).filter { !(states[$0] == nil) }
+        guard !ids.isEmpty else { return L10n.t("none in the current scope") }
+        return ids.map { id in
+            let name = AgentRegistry.agent(id)?.name ?? id
+            switch states[id] {
+            case .available: return name
+            case .partial: return L10n.t("%@ (incomplete)", name)
+            case .limited: return L10n.t("%@ (limited)", name)
+            case .missing: return L10n.t("%@ (unavailable)", name)
+            case .unsupported: return L10n.t("%@ (unsupported)", name)
+            case nil: return name
+            }
+        }.joined(separator: " · ")
+    }
+
+    private func filterTitle(_ filter: SkillsModel.SkillUsageFilter) -> String {
+        switch filter {
+        case .sourceOrder: return L10n.t("Default order")
+        case .mostUsed: return L10n.t("Most used")
+        case .recent: return L10n.t("Recently used")
+        case .noRecords: return L10n.t("No usage records")
+        }
     }
 
     private func groupName(_ skill: SkillRecord) -> String {

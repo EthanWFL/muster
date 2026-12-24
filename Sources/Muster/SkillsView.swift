@@ -172,6 +172,7 @@ struct SkillsView: View {
                             }
                         }
                         Text(skill.summary).font(T.small).foregroundStyle(T.muted).lineLimit(1)
+                        usageLine(skill)
                         if !outsideScope.isEmpty {
                             Text(outsideScope.map {
                                 L10n.t("%@ (outside current scope)", AgentRegistry.agent($0.targetID)?.name ?? $0.targetID)
@@ -194,6 +195,32 @@ struct SkillsView: View {
             }
         }.padding(T.s3).background(model.isSelecting && marked ? T.accentSoft : .clear)
             .disabled(model.isBusy)
+    }
+
+    @ViewBuilder private func usageLine(_ skill: SkillRecord) -> some View {
+        if model.usageEnabled {
+            if let summary = model.usageSummary(for: skill) {
+                let agents = summary.agents.map { AgentRegistry.agent($0.agentID)?.name ?? $0.agentID }
+                    .joined(separator: " · ")
+                (Text(L10n.t("30-day calls: %d", summary.count))
+                    + Text(" · ") + Text(L10n.t("Last used")) + Text(" ")
+                    + Text(summary.lastUsed, style: .relative)
+                    + Text(" · ") + Text(L10n.t("Source")) + Text(" ") + Text(agents))
+                    .font(T.micro).foregroundStyle(T.muted).lineLimit(1)
+            } else {
+                Text(noUsageText).font(T.micro)
+                    .foregroundStyle(model.usageReport.status == .partial || model.usageReport.status == .limited ? T.amber : T.muted)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private var noUsageText: String {
+        if model.isScanningUsage && model.usageReport.lastScan == nil { return L10n.t("Scanning usage…") }
+        if model.usageReport.status == .unavailable { return L10n.t("Usage records are unavailable in the current scope.") }
+        if model.usageReport.status == .partial { return L10n.t("No recorded calls in 30 days · incomplete data") }
+        if model.usageReport.status == .limited { return L10n.t("No recorded calls in 30 days · limited data") }
+        return L10n.t("No recorded calls in 30 days")
     }
 
     /// Managed Agents stay visible even when deployment is not supported on this Mac.
@@ -253,6 +280,7 @@ struct SkillsView: View {
                             VStack(alignment: .leading, spacing: T.s2) {
                                 Text(skill.name).font(.title2.weight(.semibold)).textSelection(.enabled)
                                 Text(skill.summary).font(T.body).foregroundStyle(T.muted).lineLimit(2)
+                                usageLine(skill)
                             }
                             Spacer(minLength: 0)
                             Menu {

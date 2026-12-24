@@ -44,7 +44,12 @@ final class SessionLibraryModel: ObservableObject {
     }
 
     var dirty: Bool { editingOriginal.map { draft != $0 } ?? false }
-    var pendingCount: Int { snapshot.sessions.filter { $0.annotation.needsAttention && includes($0.agent) }.count }
+    static func pendingCount(in snapshot: SessionCatalogSnapshot, managedAgentIDs: Set<String>?) -> Int {
+        snapshot.sessions.filter {
+            $0.annotation.needsAttention && (managedAgentIDs?.contains($0.agent.rawValue) ?? true)
+        }.count
+    }
+    var pendingCount: Int { Self.pendingCount(in: snapshot, managedAgentIDs: managedAgentIDs) }
     var canUndo: Bool { snapshot.lastChange != nil && !isSaving && !dirty && managedAgentIDs?.isEmpty != true }
     var selected: LibrarySession? {
         guard let selectedID else { return nil }

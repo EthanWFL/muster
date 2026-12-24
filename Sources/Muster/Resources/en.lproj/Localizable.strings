@@ -826,3 +826,36 @@
 ", " = ", ";
 "Confirm force quit" = "Confirm force quit";
 "Choose Agents in Settings" = "Choose Agents in Settings";
+
+"Auto-hide at screen edges" = "Auto-hide at screen edges";
+"Collapse the panda to a small tab when it rests against the left or right screen edge, and restore it when the pointer approaches." = "Collapse the panda to a small tab when it rests against the left or right screen edge, and restore it when the pointer approaches.";
+
+"Skill usage statistics are off. Turning them on reads only structured local skill call/expand events from Claude Code, Codex and Pi in the managed Agents; prompts, bodies, secrets and raw logs are never stored or uploaded." = "Skill usage statistics are off. Turning them on reads only structured local skill call/expand events from Claude Code, Codex and Pi in the managed Agents; prompts, bodies, secrets and raw logs are never stored or uploaded.";
+"Enable usage statistics" = "Enable usage statistics";
+"Usage sources: %@" = "Usage sources: %@";
+"Usage data is incomplete; refresh to try again." = "Usage data is incomplete; refresh to try again.";
+"Scanning usage…" = "Scanning usage…";
+"Usage records are unavailable in the current scope." = "Usage records are unavailable in the current scope.";
+"Usage scan failed." = "Usage scan failed.";
+"Some recorded calls do not match a skill in this library." = "Some recorded calls do not match a skill in this library.";
+"Only structured local call/expand records are counted; installations, deployments and document reads are not calls." = "Only structured local call/expand records are counted; installations, deployments and document reads are not calls.";
+"Usage order" = "Usage order";
+"Refresh usage" = "Refresh usage";
+"Turn off usage statistics" = "Turn off usage statistics";
+"none in the current scope" = "none in the current scope";
+"%@ (incomplete)" = "%@ (incomplete)";
+"%@ (unavailable)" = "%@ (unavailable)";
+"%@ (unsupported)" = "%@ (unsupported)";
+"Default order" = "Default order";
+"Most used" = "Most used";
+"Recently used" = "Recently used";
+"No usage records" = "No usage records";
+"30-day calls: %d" = "30-day calls: %d";
+"Last used" = "Last used";
+"Source" = "Source";
+"No recorded calls in 30 days · incomplete data" = "No recorded calls in 30 days · incomplete data";
+"No recorded calls in 30 days" = "No recorded calls in 30 days";
+
+"%@ (limited)" = "%@ (limited)";
+
+"No recorded calls in 30 days · limited data" = "No recorded calls in 30 days · limited data";
