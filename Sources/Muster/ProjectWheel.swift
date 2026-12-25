@@ -23,6 +23,11 @@ struct WheelProject: Equatable, Identifiable {
 /// 贴边自动隐藏只区分左右屏幕边缘。
 enum WheelEdgeSide { case left, right }
 
+/// 非激活面板上的首次点击也应直接交给 SwiftUI 手势：菜单栏应用在点击熊猫时通常不是前台应用。
+private final class WheelHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 private final class WheelPanel: NSPanel {
     var onEscape: (() -> Void)?
     var onKeyDown: ((NSEvent) -> Bool)?
@@ -279,7 +284,7 @@ final class ProjectWheelController: NSObject, ObservableObject {
         window.hidesOnDeactivate = false
         window.isMovable = false
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        let host = NSHostingView(rootView: ProjectWheelFace(wheel: self))
+        let host = WheelHostingView(rootView: ProjectWheelFace(wheel: self))
         host.sizingOptions = []
         window.contentView = host
         window.onEscape = { [weak self] in self?.handleEscape() }
@@ -1250,7 +1255,7 @@ final class ProjectWheelController: NSObject, ObservableObject {
         popup.acceptsMouseMovedEvents = true
         popup.hidesOnDeactivate = false
         popup.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        let host = NSHostingView(rootView: WheelFlyout(wheel: self, preferences: preferences, module: module))
+        let host = WheelHostingView(rootView: WheelFlyout(wheel: self, preferences: preferences, module: module))
         host.sizingOptions = []
         popup.contentView = host
         flyout = popup
