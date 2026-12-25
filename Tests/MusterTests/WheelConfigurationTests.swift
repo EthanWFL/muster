@@ -567,6 +567,8 @@ extension WheelConfigurationTests {
         let model = PanelModel(projectDefaults: defaults)
         let wheel = model.projects.wheel
         let recorder = TestUIEnvironment.configure(wheel)
+        let clock = VirtualHoverClock()
+        clock.install(on: wheel)
         wheel.pointerLocation = { CGPoint(x: screen.minX + 10, y: screen.minY + 10) }
         for i in 0..<6 { _ = wheel.preferences.addWebsite("https://site\(i).example.org") }
         let previous = Set(NSApp.windows.map(ObjectIdentifier.init))
@@ -593,20 +595,22 @@ extension WheelConfigurationTests {
         try #require(points.count >= 17, "Expected the route from \(origin) to \(end) to cross projects in \(disk)")
         wheel.hoverModule(.websites, at: origin)
         // The last row crosses a large part of the adjacent sector. Progress must
-        // still protect the visible list past the old 900 ms cutoff.
+        // still protect the visible list past the old 900 ms cutoff. The virtual clock
+        // advances exactly one event step, so a slow machine cannot stretch a step past
+        // the 210 ms protection window and switch the list mid-transit.
         for step in 0...16 {
             let point = points[step * (points.count - 1) / 16]
             wheel.hoverModule(.projects, at: point)
-            try await Task.sleep(for: .milliseconds(60))
+            await clock.advance(by: .milliseconds(60))
             #expect(wheel.activeModule == .websites)
         }
         wheel.hoverModule(nil, at: end)
-        try await Task.sleep(for: .milliseconds(250))
+        await clock.advance(by: .milliseconds(250))
         #expect(wheel.activeModule == .websites)
         for step in 0..<10 {
             let folder = CGPoint(x: disk.midX, y: disk.midY + 41 + CGFloat(step % 2) * 0.5)
             wheel.hoverModule(.projects, at: folder)
-            try await Task.sleep(for: .milliseconds(40))
+            await clock.advance(by: .milliseconds(40))
         }
         #expect(wheel.activeModule == .projects)
         #expect(wheel.pinned)

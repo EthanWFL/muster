@@ -155,6 +155,8 @@ import MusterCore
         let model = PanelModel(projectDefaults: defaults)
         let wheel = model.projects.wheel
         let recorder = TestUIEnvironment.configure(wheel)
+        let clock = VirtualHoverClock()
+        clock.install(on: wheel)
         wheel.pointerLocation = { CGPoint(x: area.midX, y: area.midY) }
         for index in 0..<6 { _ = wheel.preferences.addWebsite("https://site\(index).example.org") }
         let previous = Set(NSApplication.shared.windows.map(ObjectIdentifier.init))
@@ -179,7 +181,8 @@ import MusterCore
         wheel.hoverModule(.projects, at: near)
         wheel.hoverModule(.projects, at: CGPoint(x: near.x - 2, y: near.y))
         wheel.hoverModule(.projects, at: CGPoint(x: near.x + 10, y: near.y))
-        try await Task.sleep(for: .milliseconds(60))
+        // 虚拟时钟只推进一个事件步，慢机器不会把它拉长到越过 210ms 保护窗口。
+        await clock.advance(by: .milliseconds(60))
         #expect(wheel.activeModule == .websites)
 
         // 直接点击立即切换，不需要停留。
@@ -192,7 +195,8 @@ import MusterCore
         #expect(wheel.activeModule == .websites)
         let away = CGPoint(x: disk.midX, y: disk.midY + 50)
         wheel.hoverModule(.projects, at: away)
-        try await waitUntil("an obvious turn switches after the dwell") { wheel.activeModule == .projects }
+        await clock.advance(by: .milliseconds(300))
+        #expect(wheel.activeModule == .projects)
         TestUIEnvironment.expectNoVisibleWindow()
     }
 
@@ -697,6 +701,8 @@ import MusterCore
         let model = PanelModel(projectDefaults: defaults)
         let wheel = model.projects.wheel
         _ = TestUIEnvironment.configure(wheel)
+        let clock = VirtualHoverClock()
+        clock.install(on: wheel)
         wheel.pointerLocation = { CGPoint(x: area.minX + 10, y: area.maxY - 10) }
         let previous = Set(NSApplication.shared.windows.map(ObjectIdentifier.init))
         wheel.toggle()
@@ -709,18 +715,21 @@ import MusterCore
         let center = CGPoint(x: disk.midX, y: disk.midY)
         let start = CGPoint(x: center.x, y: center.y + 25)
         wheel.hoverModule(.projects, at: start)
-        // 约 4 秒的慢速斜移（覆盖 250/1200/3900ms 尺度），每步只净接近约 1.1pt。
-        let started = Date()
+        // 约 4 秒的慢速斜移（覆盖 250/1200/3900ms 尺度）：虚拟时钟按 140ms 步进，
+        // 每步只净接近约 1.1pt，因此每步都必须续期 210ms 保护窗口，否则会中途切走。
+        let step = Duration.milliseconds(140)
         var point = start
         var steps = 0
-        while Date().timeIntervalSince(started) < 3.95 && point.y < flyout.minY - 2 {
+        var elapsed = Duration.zero
+        while elapsed < .milliseconds(3950) && point.y < flyout.minY - 2 {
             point = CGPoint(x: point.x + 0.2, y: point.y + 1.1)
             wheel.hoverModule(.websites, at: point)
-            try await Task.sleep(for: .milliseconds(140))
+            await clock.advance(by: step)
+            elapsed += step
             #expect(wheel.activeModule == .projects)
             steps += 1
         }
-        #expect(Date().timeIntervalSince(started) >= 3.9 && steps >= 25)
+        #expect(steps >= 25 && elapsed >= .milliseconds(3900), "expected a >3.9s transit")
         #expect(wheel.activeModule == .projects)
         TestUIEnvironment.expectNoVisibleWindow()
     }

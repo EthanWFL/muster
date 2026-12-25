@@ -96,6 +96,12 @@ final class ProjectWheelController: NSObject, ObservableObject {
     /// 界面时钟与鼠标按键读取；测试可注入以避免依赖真实输入。
     var now: () -> Date = { Date() }
     var pointerButtonsPressed: () -> Bool = { NSEvent.pressedMouseButtons != 0 }
+    /// 悬停停留计时用的单调时钟与等待；测试注入虚拟时钟，避免真实的秒级等待受机器快慢影响。
+    /// 默认值就是生产行为：直接读系统单调时钟并按真实时间睡眠。
+    var hoverClock: @MainActor () -> ContinuousClock.Instant = { .now }
+    var hoverSleep: @MainActor (ContinuousClock.Instant) async throws -> Void = { deadline in
+        try await Task.sleep(until: deadline, clock: .continuous)
+    }
     /// 通知中心；测试可注入独立实例，避免跨测试/系统通知干扰。
     private(set) var appNotifications: NotificationCenter = .default
     private(set) var workspaceNotifications: NotificationCenter = NSWorkspace.shared.notificationCenter
@@ -1184,7 +1190,7 @@ final class ProjectWheelController: NSObject, ObservableObject {
         guard expanded, let module, module != .chat, module != activeModule else { return }
         // Extend only on net progress toward the actual list frame; a corridor from the
         // active sector to the list keeps it across gaps, other sectors and slight backtracking.
-        let clock = ContinuousClock.now
+        let clock = hoverClock()
         if let frame = flyout?.frame {
             let distance = Self.distanceToRect(mouse, frame)
             let diskCenter = panel.map { CGPoint(x: $0.frame.midX, y: $0.frame.midY) } ?? anchor
@@ -1198,12 +1204,13 @@ final class ProjectWheelController: NSObject, ObservableObject {
         }
         guard selectionTask == nil else { return }
         let deadline = clock + .milliseconds(activeModule == nil ? 90 : 140)
+        let sleep = hoverSleep
         selectionTask = Task { [weak self] in
             var next = deadline
             do {
                 repeat {
-                    try await Task.sleep(until: next, clock: .continuous)
-                    guard let later = self?.aimDeadline, later > .now else { break }
+                    try await sleep(next)
+                    guard let self, let later = self.aimDeadline, later > self.hoverClock() else { break }
                     next = later
                 } while true
             } catch { return }
